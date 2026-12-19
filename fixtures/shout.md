@@ -1,0 +1,4 @@
+---
+layout: shout
+---
+# Quiet

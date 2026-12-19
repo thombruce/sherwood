@@ -468,7 +468,7 @@ fn ui(frame: &mut Frame, app: &mut App, content: &Content) {
     let (text, foot_text) = match app.screen {
         Screen::Doc(idx) => content.docs.get(idx).map_or_else(
             || (Text::default(), nav_footer(&content.nav)),
-            |doc| (layouts::doc_text(doc), doc_footer(doc, content)),
+            |doc| (layouts::doc_text(doc, content), doc_footer(doc, content)),
         ),
         Screen::Listing(idx) => content
             .listings
@@ -716,6 +716,7 @@ mod tests {
             listings: vec![blog],
             nav: links,
             home: Some(0),
+            layouts: crate::layouts::Layouts::default(),
         }
     }
 
@@ -871,10 +872,11 @@ mod tests {
 
     #[test]
     fn doc_text_shows_date_when_present() {
-        let dated = doc_text(&doc("Hello", "Body.", Some("2025-06-01"), None));
+        let c = content();
+        let dated = doc_text(&doc("Hello", "Body.", Some("2025-06-01"), None), &c);
         assert_eq!(plain(&dated), ["2025-06-01", "", "Body."]);
         assert_eq!(
-            plain(&doc_text(&doc("Hello", "Body.", None, None))),
+            plain(&doc_text(&doc("Hello", "Body.", None, None), &c)),
             ["Body."]
         );
     }
@@ -883,50 +885,12 @@ mod tests {
     fn post_text_template_styles_title_without_repeating_it() {
         let mut post = doc("Hello", "# Hello\n\nBody.", Some("2025-06-01"), None);
         post.layout = Some("post".to_owned());
-        let text = doc_text(&post);
+        let text = doc_text(&post, &content());
         assert_eq!(plain(&text), ["Hello", "2025-06-01", "", "Body."]);
         let title_style = text.lines.first().map(|l| l.style);
         assert!(
             title_style.is_some_and(|s| s.add_modifier.contains(ratatui::style::Modifier::BOLD)),
             "title is bold"
-        );
-    }
-
-    #[test]
-    fn project_templates_show_language_repo_and_summary() {
-        let mut c = content();
-        let mut project = doc("Tonic", "# Tonic\n\nA worktree companion.", None, None);
-        project.layout = Some("project".to_owned());
-        project
-            .meta
-            .insert("language".to_owned(), "Rust".to_owned());
-        project
-            .meta
-            .insert("repo".to_owned(), "thombruce/tonic".to_owned());
-        assert_eq!(
-            plain(&doc_text(&project)),
-            [
-                "Tonic",
-                "Rust · thombruce/tonic",
-                "",
-                "A worktree companion."
-            ]
-        );
-
-        // A one-entry `projects` listing pointing at that doc.
-        c.docs.push(project);
-        let mut l = listing(0, None);
-        l.layout = Some("projects".to_owned());
-        l.entries.push(Entry {
-            title: "Tonic".to_owned(),
-            path: "/code/tonic".to_owned(),
-            date: None,
-            target: Target::Doc(c.docs.len().saturating_sub(1)),
-        });
-        let text = listing_text(&l, 0, &c);
-        assert!(
-            text.contains("1. Tonic\n     Rust · thombruce/tonic\n     A worktree companion."),
-            "{text}"
         );
     }
 
@@ -956,6 +920,7 @@ mod tests {
             listings: vec![],
             nav: nav(&["Home", "About", "Projects", "Contact"]),
             home: Some(0),
+            layouts: crate::layouts::Layouts::default(),
         };
         let mut app = App::new(0);
         let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap_or_else(|e| match e {});

@@ -11,6 +11,7 @@ use axum::{
 
 use crate::assets;
 use crate::content::{Content, Registry};
+use crate::layouts::Layouts;
 use crate::view;
 
 // A route registered in code, built from the loaded content (for the nav and
@@ -23,13 +24,13 @@ const STYLESHEET: &str = "/style.css";
 // (which win — content at one of them is skipped with a warning) and the
 // layout names content may select. `routes` is the single source for both
 // this and `app`, so content can never claim a path the router also registers.
-pub fn registry(routes: &[(&'static str, Factory)]) -> Registry {
+pub fn registry(routes: &[(&'static str, Factory)], layouts: &Layouts) -> Registry {
     Registry {
         routes: std::iter::once(STYLESHEET)
             .chain(routes.iter().map(|(path, _)| *path))
             .collect(),
-        doc_layouts: crate::layouts::doc_names(),
-        index_layouts: crate::layouts::index_names(),
+        doc_layouts: layouts.doc_names(),
+        index_layouts: layouts.index_names(),
     }
 }
 
@@ -89,7 +90,7 @@ async fn www_redirect(req: Request, next: Next) -> Response {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
-    use crate::Site;
+    use crate::{DocLayout, Site};
     use axum::body::Body;
     use axum::http::header::HOST;
     use include_dir::{Dir, include_dir};
@@ -100,8 +101,18 @@ mod tests {
     static FIXTURES: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures");
 
     // fixtures/count.md sits under this registered route, which must win.
+    // A site layout rendering every page as "LOUD".
+    const SHOUT: DocLayout = DocLayout {
+        name: "shout",
+        html: |_| maud::html! { "LOUD" },
+        text: None,
+    };
+
+    // fixtures/shout.md selects `shout`, a layout only the site registers.
     fn test_site() -> Site {
-        Site::new(&FIXTURES).route("/count", |_| get(|| async { "registered" }))
+        Site::new(&FIXTURES)
+            .route("/count", |_| get(|| async { "registered" }))
+            .layout(SHOUT)
     }
 
     fn test_app() -> Result<Router, String> {
@@ -182,15 +193,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projects_listing_shows_repo_and_summary() -> TestResult {
-        // fixtures/code/index.md sets `default_index_layout: projects`.
-        let req = Request::builder().uri("/code").body(Body::empty())?;
-        let body = body_string(test_app()?.oneshot(req).await?).await?;
-        assert!(
-            body.contains(r#"<h2><a href="/code/tonic">Tonic</a></h2><p>Rust · <a href="https://github.com/thombruce/tonic">"#),
-            "{body}"
-        );
-        assert!(body.contains("A git worktree companion"), "summary shown");
+    async fn site_layouts_add_and_replace() -> TestResult {
+        // A site layout named `post` replaces the built-in for the blog.
+        let site = test_site().layout(DocLayout {
+            name: "post",
+            ..SHOUT
+        });
+        let app = site.router(&site.load()?);
+        let shout = app
+            .clone()
+            .oneshot(Request::builder().uri("/shout").body(Body::empty())?)
+            .await?;
+        assert!(body_string(shout).await?.contains("<main>LOUD</main>"));
+        let post = app
+            .oneshot(
+                Request::builder()
+                    .uri("/blog/hello-world")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert!(body_string(post).await?.contains("<main>LOUD</main>"));
         Ok(())
     }
 

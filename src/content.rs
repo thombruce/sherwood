@@ -32,6 +32,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+use crate::layouts::Layouts;
 use include_dir::Dir;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 
@@ -95,6 +96,8 @@ pub struct Content {
     pub nav: Vec<NavLink>,
     // The doc at `/`, if any.
     pub home: Option<usize>,
+    // The layouts its pages render with (set by `Site::load`).
+    pub(crate) layouts: Layouts,
 }
 
 // Names defined in code that content can clash with or refer to.
@@ -164,6 +167,7 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
         listings,
         nav: nav.into_iter().map(|(_, link)| link).collect(),
         home,
+        layouts: Layouts::default(),
     })
 }
 

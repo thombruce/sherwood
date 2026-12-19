@@ -41,7 +41,7 @@ pub fn page(title: &str, body: &Markup, content: &Content) -> String {
 
 // A doc as a full HTML document: its layout's body in the shell.
 pub fn doc_page(doc: &Doc, content: &Content) -> String {
-    page(&doc.title, &layouts::doc_html(doc), content)
+    page(&doc.title, &layouts::doc_html(doc, content), content)
 }
 
 // A directory listing as a full HTML document: its layout's body in the shell.

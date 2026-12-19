@@ -4,6 +4,7 @@
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, html::push_html};
 
 // Markdown -> HTML string.
+#[must_use]
 pub fn html(markdown: &str) -> String {
     let mut out = String::new();
     push_html(&mut out, Parser::new(markdown));
@@ -13,6 +14,7 @@ pub fn html(markdown: &str) -> String {
 // Markdown -> plain text. Drops syntax markers; blocks separated by blank
 // lines, list items prefixed with a bullet.
 // ponytail: ordered lists render as bullets too; number them if it matters.
+#[must_use]
 pub fn text(markdown: &str) -> String {
     let mut out = String::new();
     for event in Parser::new(markdown) {

@@ -7,7 +7,11 @@
 //! ```ignore
 //! static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 //!
-//! Site::new(&CONTENT).route("/count", count::route).serve().await
+//! Site::new(&CONTENT)
+//!     .route("/count", count::route)
+//!     .layout(project::LAYOUT)
+//!     .serve()
+//!     .await
 //! ```
 //!
 //! The site's name (the `<title>` suffix) is the `site` key in the root
@@ -19,32 +23,39 @@ use std::sync::Arc;
 
 use axum::Router;
 use include_dir::Dir;
+use layouts::Layouts;
 use tokio::signal;
 
 mod assets;
 pub mod content;
-mod layouts;
-mod markdown;
+pub mod layouts;
+pub mod markdown;
 mod routes;
 mod ssh;
 mod view;
 
 pub use content::Content;
+pub use layouts::{DocLayout, IndexLayout};
 pub use routes::Factory;
 pub use view::page;
+// Layouts build terminal text from ratatui types; re-exported so a site uses
+// the engine's exact (pinned) version.
+pub use ratatui;
 
-// A site: its content tree and the routes it registers in code.
+// A site: its content tree, and the routes and layouts it registers in code.
 pub struct Site {
     content: &'static Dir<'static>,
     routes: Vec<(&'static str, Factory)>,
+    layouts: Layouts,
 }
 
 impl Site {
     #[must_use]
-    pub const fn new(content: &'static Dir<'static>) -> Self {
+    pub fn new(content: &'static Dir<'static>) -> Self {
         Self {
             content,
             routes: Vec::new(),
+            layouts: Layouts::default(),
         }
     }
 
@@ -56,6 +67,20 @@ impl Site {
         self
     }
 
+    // Register a doc layout; one named like a built-in replaces it.
+    #[must_use]
+    pub fn layout(mut self, layout: DocLayout) -> Self {
+        self.layouts.add_doc(layout);
+        self
+    }
+
+    // Register a listing layout; one named like a built-in replaces it.
+    #[must_use]
+    pub fn index_layout(mut self, layout: IndexLayout) -> Self {
+        self.layouts.add_index(layout);
+        self
+    }
+
     /// Discover all content. Content at a registered path is skipped (with a
     /// warning).
     ///
@@ -63,7 +88,10 @@ impl Site {
     /// Malformed content: bad frontmatter or names, route clashes, unknown
     /// layout names.
     pub fn load(&self) -> Result<Arc<Content>, String> {
-        content::load(self.content, routes::registry(&self.routes)).map(Arc::new)
+        let registry = routes::registry(&self.routes, &self.layouts);
+        let mut content = content::load(self.content, registry)?;
+        content.layouts = self.layouts.clone();
+        Ok(Arc::new(content))
     }
 
     // The HTTP router for loaded content.
