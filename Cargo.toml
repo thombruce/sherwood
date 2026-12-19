@@ -1,0 +1,33 @@
+[package]
+name = "sherwood"
+# The successor to the Sailfish-based sherwood 0.9: a clean break, released as
+# the next minor while still pre-1.0.
+version = "0.10.0"
+edition = "2024"
+description = "Websites from a Markdown content tree plus server-side routes, served as HTML and over SSH."
+license = "MIT"
+repository = "https://github.com/thombruce/sherwood"
+
+[dependencies]
+axum = "0.8.9"
+drizzle-css = "=0.1.7"
+include_dir = "0.7.4"
+maud = { version = "0.27.0", features = ["axum"] }
+pulldown-cmark = "0.13.4"
+rand = "0.10.2"
+# Two unstable features are opt-in APIs we depend on: draining the backend's
+# ANSI buffer to flush over SSH (backend-writer) and exact wrapped-line counts
+# for scroll clamping (rendered-line-info). ponytail: pin exact; a ratatui bump
+# may rename/stabilise them — revisit ssh.rs's render/scroll if so.
+ratatui = { version = "=0.30.2", features = [
+    "unstable-backend-writer",
+    "unstable-rendered-line-info",
+] }
+russh = "0.62.5"
+tokio = { version = "1.53.1", features = ["full"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }
