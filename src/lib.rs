@@ -19,6 +19,7 @@
 //! `/style.css`.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -131,6 +132,40 @@ impl Site {
 
         Ok(())
     }
+
+    /// Load content, then write the site as static files under `dir`: each
+    /// doc and listing as `<path>/index.html`, plus `style.css` and `404.html`.
+    /// Links are root-relative, so serve `dir` at a domain's root.
+    ///
+    /// # Errors
+    /// Malformed content (see [`Site::load`]), a registered route (it needs a
+    /// server, and a static copy would leave its nav link dead), or a failed
+    /// write.
+    pub fn export(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.routes.is_empty() {
+            let paths: Vec<_> = self.routes.iter().map(|(path, _)| *path).collect();
+            return Err(format!("can't export registered routes: {}", paths.join(", ")).into());
+        }
+        let content = self.load()?;
+        let pages = content
+            .docs
+            .iter()
+            .map(|doc| (&doc.path, view::doc_page(doc, &content)))
+            .chain(
+                content
+                    .listings
+                    .iter()
+                    .map(|listing| (&listing.path, view::listing_page(listing, &content))),
+            );
+        for (path, html) in pages {
+            let page_dir = dir.join(path.trim_start_matches('/'));
+            std::fs::create_dir_all(&page_dir)?;
+            std::fs::write(page_dir.join("index.html"), html)?;
+        }
+        std::fs::write(dir.join("style.css"), drizzle_css::CSS_MIN)?;
+        std::fs::write(dir.join("404.html"), view::not_found(&content))?;
+        Ok(())
+    }
 }
 
 fn env_port(var: &str, default: u16) -> u16 {
@@ -163,5 +198,58 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {},
         () = terminate => {},
+    }
+}
+
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
+mod tests {
+    use super::*;
+    use include_dir::include_dir;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    static FIXTURES: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures");
+
+    // fixtures/shout.md selects a site layout, so register one by that name.
+    const SHOUT: DocLayout = DocLayout {
+        name: "shout",
+        html: |_| maud::html! { "LOUD" },
+        text: None,
+    };
+
+    #[test]
+    fn export_writes_every_page() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("sherwood-export-{}", std::process::id()));
+        let site = Site::new(&FIXTURES).layout(SHOUT);
+        site.export(&dir)?;
+
+        let content = site.load()?;
+        let paths = content
+            .docs
+            .iter()
+            .map(|d| &d.path)
+            .chain(content.listings.iter().map(|l| &l.path));
+        for path in paths {
+            let file = dir.join(path.trim_start_matches('/')).join("index.html");
+            assert!(file.is_file(), "{}", file.display());
+        }
+        assert!(dir.join("index.html").is_file());
+        assert!(dir.join("style.css").is_file());
+        assert!(dir.join("404.html").is_file());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn export_refuses_registered_routes() {
+        let site = Site::new(&FIXTURES)
+            .route("/count", |_| axum::routing::get(|| async { "" }))
+            .layout(SHOUT);
+        let dir = std::env::temp_dir().join("sherwood-export-refused");
+        assert!(site.export(&dir).is_err());
+        assert!(!dir.exists());
     }
 }
