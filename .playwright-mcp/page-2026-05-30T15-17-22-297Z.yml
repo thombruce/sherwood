@@ -1,0 +1,46 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - navigation [ref=e3]:
+      - link "Home" [ref=e4] [cursor=pointer]:
+        - /url: /index.html
+      - link "About" [ref=e5] [cursor=pointer]:
+        - /url: /about.html
+      - link "First Post" [ref=e6] [cursor=pointer]:
+        - /url: /blog/first-post.html
+  - main [ref=e7]:
+    - heading "Welcome" [level=1] [ref=e8]
+    - paragraph [ref=e9]:
+      - text: This site is built with
+      - link "Sherwood" [ref=e10] [cursor=pointer]:
+        - /url: https://github.com/thombruce/sherwood
+      - text: and styled with
+      - link "Drizzle" [ref=e11] [cursor=pointer]:
+        - /url: https://github.com/thombruce/drizzle
+      - text: .
+    - paragraph [ref=e12]: Pure semantic HTML, no classes. The Markdown content above is rendered with Drizzle’s classless defaults.
+    - heading "Sample prose" [level=2] [ref=e13]
+    - paragraph [ref=e14]:
+      - text: A short paragraph to show off typography. Here is
+      - strong [ref=e15]: bold
+      - text: ","
+      - emphasis [ref=e16]: italic
+      - text: ", and"
+      - code [ref=e17]: inline code
+      - text: . Visit a
+      - link "link" [ref=e18] [cursor=pointer]:
+        - /url: https://example.com
+      - text: .
+    - blockquote [ref=e19]:
+      - paragraph [ref=e20]: A blockquote — Drizzle styles this with a left border and muted text.
+    - heading "A nested list" [level=3] [ref=e21]
+    - list [ref=e22]:
+      - listitem [ref=e23]: Item one
+      - listitem [ref=e24]:
+        - text: Item two
+        - list [ref=e25]:
+          - listitem [ref=e26]: Nested item
+      - listitem [ref=e27]: Item three
+    - code [ref=e29]: "fn main() { println!(\"Hello, world!\"); }"
+  - navigation "page navigation" [ref=e30]:
+    - link "About →" [ref=e31] [cursor=pointer]:
+      - /url: /about.html

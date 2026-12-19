@@ -1,0 +1,28 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+Sherwood: a library crate for websites built from a Markdown content tree plus server-side routes, served from one binary as HTML (Axum + maud, styled by drizzle-css) and as a terminal UI over SSH (russh + ratatui). Extracted from thombruce.com, which is its main consumer and where its earlier history and PRs live (`thombruce/thombruce.com#N` in commit messages). Version 0.10 is a clean break from the Sailfish-based SSG of 0.9 (still at the `v0.9.0` tag), released as minors while pre-1.0. Consumed as a git dependency by tag; not yet on crates.io.
+
+Sibling repos evolve together: `../thombruce.com` (consumer) and `../drizzle` (`drizzle-css`, the stylesheet served at `/style.css`). An API change here usually needs a matching change there.
+
+## Commands
+
+- `cargo build` / `cargo test` / `cargo fmt` / `cargo clippy --all-targets`
+
+Rust edition 2024. Strict clippy config in `Cargo.toml` `[lints.clippy]`: panic-prone patterns (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects`, `as_conversions`, etc.) are **denied** — a long-running server must not panic. `pedantic`/`nursery` warn. `cargo clippy` must be clean. Test modules carry `#[allow(clippy::panic_in_result_fn)]`.
+
+Tests live in `#[cfg(test)]` modules beside the code. Content-walk tests build in-memory `include_dir::Dir` fixtures; router tests drive `Site::router()` with `tower`'s `oneshot` against `fixtures/` (a small content tree, incl. a doc shadowed by a test-registered route and a doc selecting a test-registered layout).
+
+## Architecture
+
+- `lib.rs` — the public API: `Site::new(&CONTENT).route(path, factory).layout(..).index_layout(..)` then `.serve()` (HTTP on `$PORT`, SSH on `$SSH_PORT`, graceful shutdown on SIGTERM/SIGINT), or `.load()` + `.router()` for tests. Re-exports `Content`, `Factory`, `DocLayout`/`IndexLayout`, `page`, `ratatui`.
+- `content.rs` — `load(&Dir, Registry)` walks the tree into `Content { docs, listings, nav, home, layouts }`: files are docs, directories listings; frontmatter, per-directory schema (`required`/`sort`/`strict`, inherited per key, root = site-wide), layout resolution (`layout`, else nearest `default_layout`/`default_index_layout`), validated against the `Registry` (registered route paths win over content; layout names). Fails loudly on malformed content.
+- `routes.rs` — `app()` builds the router: a pre-rendered route per doc and listing, `/style.css`, the site's registered routes, 404 fallback, `www_redirect` middleware.
+- `view.rs` — `page()` (the shared HTML frame, title suffixed by the root `site` key), `doc_page`/`listing_page`/`not_found`.
+- `layouts/` — `Layouts` (runtime set: built-in `post` plus the site's), `DocLayout`/`IndexLayout`, the dispatchers with built-in fallbacks (`default.rs`), and public helpers for writing layouts.
+- `markdown.rs` — Markdown → HTML / plain text (pulldown-cmark).
+- `ssh.rs` — the SSH/TUI frontend: Doc and Listing screens, nav keys, pagination, scrolling; renders via ratatui into a `Vec` drained down the channel. Host key from `$SSH_HOST_KEY`, else ephemeral.
+- `assets.rs` — serves drizzle-css's `CSS_MIN`.

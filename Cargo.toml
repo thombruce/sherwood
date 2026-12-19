@@ -2,11 +2,16 @@
 name = "sherwood"
 # The successor to the Sailfish-based sherwood 0.9: a clean break, released as
 # the next minor while still pre-1.0.
-version = "0.10.0"
+version = "0.10.0-alpha.1"
 edition = "2024"
 description = "Websites from a Markdown content tree plus server-side routes, served as HTML and over SSH."
 license = "MIT"
 repository = "https://github.com/thombruce/sherwood"
+readme = "README.md"
+keywords = ["website", "markdown", "ssh", "axum", "tui"]
+categories = ["web-programming::http-server", "command-line-interface"]
+# fixtures/ is test content only.
+include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]
 axum = "0.8.9"
@@ -26,8 +31,25 @@ ratatui = { version = "=0.30.2", features = [
 russh = "0.62.5"
 tokio = { version = "1.53.1", features = ["full"] }
 
-[lints]
-workspace = true
+[lints.clippy]
+# UM, ACTUALLY
+pedantic = { level = "warn", priority = -1 }
+# DEVELOPING LINTS
+nursery = { level = "warn", priority = -1 }
+# DENY PANICS
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
