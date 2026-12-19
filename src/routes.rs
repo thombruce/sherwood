@@ -9,51 +9,51 @@ use axum::{
     routing::{MethodRouter, get},
 };
 
+use crate::assets;
 use crate::content::{Content, Registry};
-use crate::handlers::{assets, count, echo};
 use crate::view;
 
-// Routes registered in code: the stylesheet and the dynamic (per-request)
-// pages, each built from the loaded content. Their logic lives in handlers/.
-// This table is the single source for both the router and `reserved()`, so
-// content can never claim a path the router also registers.
-type Factory = fn(Arc<Content>) -> MethodRouter;
-const REGISTERED: [(&str, Factory); 3] = [
-    ("/style.css", |_| get(assets::stylesheet)),
-    ("/count", count::route),
-    ("/echo", echo::route),
-];
+// A route registered in code, built from the loaded content (for the nav and
+// page shell). The site supplies its own; the engine adds the stylesheet.
+pub type Factory = fn(Arc<Content>) -> MethodRouter;
+
+const STYLESHEET: &str = "/style.css";
 
 // Everything content is loaded against: paths owned by registered routes
 // (which win — content at one of them is skipped with a warning) and the
-// template names content may select.
-pub fn registry() -> Registry {
+// layout names content may select. `routes` is the single source for both
+// this and `app`, so content can never claim a path the router also registers.
+pub fn registry(routes: &[(&'static str, Factory)]) -> Registry {
     Registry {
-        routes: REGISTERED.iter().map(|(path, _)| *path).collect(),
+        routes: std::iter::once(STYLESHEET)
+            .chain(routes.iter().map(|(path, _)| *path))
+            .collect(),
         doc_layouts: crate::layouts::doc_names(),
         index_layouts: crate::layouts::index_names(),
     }
 }
 
 // Build the router: one route per discovered doc and per directory listing
-// (all pre-rendered at startup), the registered routes, and a 404 fallback.
-// Adding content needs no edit here — routes derive from the content/ tree.
-pub fn app(content: &Arc<Content>) -> Router {
-    let nav = &content.nav;
+// (all pre-rendered at startup), the stylesheet, the site's registered
+// routes, and a 404 fallback. Adding content needs no edit here — routes
+// derive from the content/ tree.
+pub fn app(content: &Arc<Content>, registered: &[(&'static str, Factory)]) -> Router {
     let mut router = Router::new();
     for doc in &content.docs {
-        router = router.route(&doc.path, get(serve_html(view::doc_page(doc, nav))));
+        let html = view::doc_page(doc, content);
+        router = router.route(&doc.path, get(serve_html(html)));
     }
     for listing in &content.listings {
         let html = view::listing_page(listing, content);
         router = router.route(&listing.path, get(serve_html(html)));
     }
 
-    for (path, route) in REGISTERED {
+    router = router.route(STYLESHEET, get(assets::stylesheet));
+    for (path, route) in registered {
         router = router.route(path, route(Arc::clone(content)));
     }
 
-    let not_found = view::not_found(nav);
+    let not_found = view::not_found(content);
     router
         .fallback(move || {
             let html = not_found.clone();
@@ -89,57 +89,29 @@ async fn www_redirect(req: Request, next: Next) -> Response {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
+    use crate::Site;
     use axum::body::Body;
     use axum::http::header::HOST;
+    use include_dir::{Dir, include_dir};
     use tower::ServiceExt; // for `oneshot`
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    static FIXTURES: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures");
+
+    // fixtures/count.md sits under this registered route, which must win.
+    fn test_site() -> Site {
+        Site::new(&FIXTURES).route("/count", |_| get(|| async { "registered" }))
+    }
+
     fn test_app() -> Result<Router, String> {
-        Ok(app(&Arc::new(crate::content::load(registry())?)))
+        let site = test_site();
+        Ok(site.router(&site.load()?))
     }
 
     async fn body_string(res: Response) -> Result<String, Box<dyn std::error::Error>> {
         let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
         Ok(String::from_utf8(bytes.to_vec())?)
-    }
-
-    #[tokio::test]
-    async fn count_increments_across_requests() -> TestResult {
-        // Router clones share the same atomic counter, so two hits count 1 then 2.
-        let app = test_app()?;
-        let first = app
-            .clone()
-            .oneshot(Request::builder().uri("/count").body(Body::empty())?)
-            .await?;
-        let second = app
-            .oneshot(Request::builder().uri("/count").body(Body::empty())?)
-            .await?;
-
-        assert!(
-            body_string(first)
-                .await?
-                .contains("served <strong>1</strong> time")
-        );
-        assert!(
-            body_string(second)
-                .await?
-                .contains("served <strong>2</strong> times")
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn echo_reflects_the_request() -> TestResult {
-        let req = Request::builder()
-            .uri("/echo")
-            .header("user-agent", "test-agent")
-            .body(Body::empty())?;
-        let body = body_string(test_app()?.oneshot(req).await?).await?;
-
-        assert!(body.contains("/echo"));
-        assert!(body.contains("test-agent"));
-        Ok(())
     }
 
     #[tokio::test]
@@ -183,9 +155,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listing_links_its_entries() -> TestResult {
+        // fixtures/code/inkpot.md has no frontmatter; it's titled by its heading.
+        let req = Request::builder().uri("/code").body(Body::empty())?;
+        let body = body_string(test_app()?.oneshot(req).await?).await?;
+        assert!(
+            body.contains(r#"<a href="/code/inkpot">Inkpot</a>"#),
+            "{body}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn post_layout_renders_title_once_with_byline() -> TestResult {
+        // fixtures/blog/index.md sets `default_layout: post`.
+        let req = Request::builder()
+            .uri("/blog/hello-world")
+            .body(Body::empty())?;
+        let body = body_string(test_app()?.oneshot(req).await?).await?;
+        assert!(
+            body.contains(r#"<article><h1>Hello, World!</h1><p><time datetime="2026-10-04">"#),
+            "{body}"
+        );
+        assert_eq!(body.matches("<h1>").count(), 1, "title not repeated");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn projects_listing_shows_repo_and_summary() -> TestResult {
+        // fixtures/code/index.md sets `default_index_layout: projects`.
+        let req = Request::builder().uri("/code").body(Body::empty())?;
+        let body = body_string(test_app()?.oneshot(req).await?).await?;
+        assert!(
+            body.contains(r#"<h2><a href="/code/tonic">Tonic</a></h2><p>Rust · <a href="https://github.com/thombruce/tonic">"#),
+            "{body}"
+        );
+        assert!(body.contains("A git worktree companion"), "summary shown");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn every_doc_and_listing_is_served() -> TestResult {
-        let content = Arc::new(crate::content::load(registry())?);
-        let app = app(&content);
+        let site = test_site();
+        let content = site.load()?;
+        let app = site.router(&content);
         let paths = content
             .docs
             .iter()
@@ -202,42 +215,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listing_links_its_entries() -> TestResult {
-        // content/code/inkpot.md has no frontmatter; it's titled by its heading.
-        let req = Request::builder().uri("/code").body(Body::empty())?;
+    async fn registered_route_wins_over_content() -> TestResult {
+        let req = Request::builder().uri("/count").body(Body::empty())?;
         let body = body_string(test_app()?.oneshot(req).await?).await?;
-        assert!(
-            body.contains(r#"<a href="/code/inkpot">Inkpot</a>"#),
-            "{body}"
-        );
+        assert_eq!(body, "registered");
         Ok(())
     }
 
     #[tokio::test]
-    async fn post_layout_renders_title_once_with_byline() -> TestResult {
-        // content/blog/index.md sets `default_layout: post`.
-        let req = Request::builder()
-            .uri("/blog/hello-world")
-            .body(Body::empty())?;
+    async fn title_carries_site_name() -> TestResult {
+        // fixtures/index.md sets `site: Test Site`.
+        let req = Request::builder().uri("/about").body(Body::empty())?;
         let body = body_string(test_app()?.oneshot(req).await?).await?;
-        assert!(
-            body.contains(r#"<article><h1>Hello, World!</h1><p><time datetime="2026-10-04">"#),
-            "{body}"
-        );
-        assert_eq!(body.matches("<h1>").count(), 1, "title not repeated");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn projects_listing_shows_repo_and_summary() -> TestResult {
-        // content/code/index.md sets `default_index_layout: projects`.
-        let req = Request::builder().uri("/code").body(Body::empty())?;
-        let body = body_string(test_app()?.oneshot(req).await?).await?;
-        assert!(
-            body.contains(r#"<h2><a href="/code/tonic">Tonic</a></h2><p>Rust · <a href="https://github.com/thombruce/tonic">"#),
-            "{body}"
-        );
-        assert!(body.contains("A git worktree companion"), "summary shown");
+        assert!(body.contains("<title>About · Test Site</title>"), "{body}");
         Ok(())
     }
 

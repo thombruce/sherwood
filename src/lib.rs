@@ -1,47 +1,108 @@
+//! Sherwood: a website from a Markdown content tree plus server-side routes,
+//! served as HTML over HTTP and as a terminal UI over SSH.
+//!
+//! A site embeds its `content/` directory and hands it to a [`Site`], adding
+//! any dynamic routes of its own:
+//!
+//! ```ignore
+//! static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
+//!
+//! Site::new(&CONTENT).route("/count", count::route).serve().await
+//! ```
+//!
+//! The site's name (the `<title>` suffix) is the `site` key in the root
+//! `index.md` frontmatter. The engine serves the drizzle-css stylesheet at
+//! `/style.css`.
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::Router;
+use include_dir::Dir;
 use tokio::signal;
 
-mod content;
-mod handlers;
+mod assets;
+pub mod content;
 mod layouts;
 mod markdown;
 mod routes;
 mod ssh;
 mod view;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Discover all content once at startup; a malformed file fails here, loudly.
-    // Content at a path registered in code is skipped (with a warning); an
-    // unknown template name fails.
-    let content = Arc::new(content::load(routes::registry()).map_err(std::io::Error::other)?);
-    let app = routes::app(&content);
+pub use content::Content;
+pub use routes::Factory;
+pub use view::page;
 
-    // Render (and most PaaS) inject the HTTP port via $PORT; fall back for local dev.
-    // SSH binds a high port locally (privileged ports need root); a host maps :22 to it.
-    let http_addr = SocketAddr::from(([0, 0, 0, 0], env_port("PORT", 3000)));
-    let ssh_addr = format!("0.0.0.0:{}", env_port("SSH_PORT", 2222));
+// A site: its content tree and the routes it registers in code.
+pub struct Site {
+    content: &'static Dir<'static>,
+    routes: Vec<(&'static str, Factory)>,
+}
 
-    // SSH frontend runs in the background; when the HTTP server returns on
-    // shutdown, the process exits and this task is dropped.
-    // ponytail: no graceful shutdown for SSH connections yet — add if abrupt
-    // disconnects on redeploy become a problem.
-    let ssh_content = Arc::clone(&content);
-    tokio::spawn(async move {
-        if let Err(err) = ssh::serve(ssh_addr, ssh_content).await {
-            eprintln!("ssh server error: {err}");
+impl Site {
+    #[must_use]
+    pub const fn new(content: &'static Dir<'static>) -> Self {
+        Self {
+            content,
+            routes: Vec::new(),
         }
-    });
+    }
 
-    // run our app with hyper, listening on all interfaces (required in a container)
-    let listener = tokio::net::TcpListener::bind(http_addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // Register a dynamic route. Registered routes win: content at the same
+    // path is skipped with a warning.
+    #[must_use]
+    pub fn route(mut self, path: &'static str, factory: Factory) -> Self {
+        self.routes.push((path, factory));
+        self
+    }
 
-    Ok(())
+    /// Discover all content. Content at a registered path is skipped (with a
+    /// warning).
+    ///
+    /// # Errors
+    /// Malformed content: bad frontmatter or names, route clashes, unknown
+    /// layout names.
+    pub fn load(&self) -> Result<Arc<Content>, String> {
+        content::load(self.content, routes::registry(&self.routes)).map(Arc::new)
+    }
+
+    // The HTTP router for loaded content.
+    pub fn router(&self, content: &Arc<Content>) -> Router {
+        routes::app(content, &self.routes)
+    }
+
+    /// Load content, then serve HTTP on `$PORT` (default 3000) and SSH on
+    /// `$SSH_PORT` (default 2222) until SIGTERM/Ctrl+C.
+    ///
+    /// # Errors
+    /// Malformed content (see [`Site::load`]), or the HTTP listener failing.
+    pub async fn serve(self) -> Result<(), Box<dyn std::error::Error>> {
+        let content = self.load().map_err(std::io::Error::other)?;
+        let app = self.router(&content);
+
+        // Render (and most PaaS) inject the HTTP port via $PORT; fall back for local dev.
+        // SSH binds a high port locally (privileged ports need root); a host maps :22 to it.
+        let http_addr = SocketAddr::from(([0, 0, 0, 0], env_port("PORT", 3000)));
+        let ssh_addr = format!("0.0.0.0:{}", env_port("SSH_PORT", 2222));
+
+        // SSH frontend runs in the background; when the HTTP server returns on
+        // shutdown, the process exits and this task is dropped.
+        // ponytail: no graceful shutdown for SSH connections yet — add if abrupt
+        // disconnects on redeploy become a problem.
+        tokio::spawn(async move {
+            if let Err(err) = ssh::serve(ssh_addr, content).await {
+                eprintln!("ssh server error: {err}");
+            }
+        });
+
+        // run our app with hyper, listening on all interfaces (required in a container)
+        let listener = tokio::net::TcpListener::bind(http_addr).await?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+
+        Ok(())
+    }
 }
 
 fn env_port(var: &str, default: u16) -> u16 {

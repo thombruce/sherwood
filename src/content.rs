@@ -1,4 +1,5 @@
-//! Site content, discovered from the `content/` tree embedded at compile time.
+//! Site content, discovered from a `content/` tree the site embeds at compile
+//! time (`include_dir!`) and passes to `load`.
 //!
 //! Document-driven: the directory structure *is* the site.
 //! - `content/index.md` → `/`, `content/about.md` → `/about`.
@@ -31,10 +32,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use include_dir::{Dir, include_dir};
+use include_dir::Dir;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
-
-static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 
 pub struct Doc {
     pub path: String,
@@ -113,6 +112,7 @@ pub struct Registry {
 impl Content {
     // The first paragraph of what an entry opens (a doc's body, a listing's
     // intro) as plain text, for summaries in listings.
+    #[must_use]
     pub fn summary(&self, target: Target) -> Option<String> {
         let body = match target {
             Target::Doc(idx) => &self.docs.get(idx)?.body,
@@ -121,7 +121,18 @@ impl Content {
         first_paragraph(body)
     }
 
+    // The site's name: the `site` key in the root `index.md` frontmatter.
+    #[must_use]
+    pub fn site_name(&self) -> Option<&str> {
+        self.docs
+            .get(self.home?)?
+            .meta
+            .get("site")
+            .map(String::as_str)
+    }
+
     // The frontmatter of the doc an entry opens; None for a listing.
+    #[must_use]
     pub fn doc_meta(&self, target: Target) -> Option<&BTreeMap<String, String>> {
         match target {
             Target::Doc(idx) => self.docs.get(idx).map(|d| &d.meta),
@@ -130,11 +141,11 @@ impl Content {
     }
 }
 
-pub fn load(registry: Registry) -> Result<Content, String> {
-    load_from(&CONTENT, registry)
-}
-
-fn load_from(root: &Dir, registry: Registry) -> Result<Content, String> {
+/// Walk a content tree into `Content`.
+///
+/// # Errors
+/// Malformed frontmatter, bad names, route clashes, unknown layout names.
+pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
     let mut loader = Loader {
         registry,
         ..Loader::default()
@@ -671,6 +682,7 @@ fn first_paragraph(body: &str) -> Option<String> {
 // an H1. The range of a heading's Start event spans just the heading, so only
 // it is cut: text before it that emits no events (link reference definitions)
 // is kept, or links using those definitions would break.
+#[must_use]
 pub fn strip_leading_h1(body: &str) -> String {
     match Parser::new(body).into_offset_iter().next() {
         Some((
@@ -720,8 +732,8 @@ fn parse(raw: &str) -> Result<(BTreeMap<String, String>, String), String> {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::{
-        Registry, Schema, Target, compare_values, first_paragraph, is_valid_slug, load, load_from,
-        parse, strip_leading_h1,
+        Registry, Schema, Target, compare_values, first_paragraph, is_valid_slug, load, parse,
+        strip_leading_h1,
     };
     use include_dir::{Dir, DirEntry, File};
     use std::collections::BTreeMap;
@@ -819,7 +831,7 @@ mod tests {
 
     #[test]
     fn routes_and_listings_derive_from_the_tree() -> Result<(), String> {
-        let c = load_from(&TREE, Registry::default())?;
+        let c = load(&TREE, Registry::default())?;
         let mut paths: Vec<&str> = c.docs.iter().map(|d| d.path.as_str()).collect();
         paths.sort_unstable();
         assert_eq!(
@@ -1008,7 +1020,7 @@ mod tests {
 
     #[test]
     fn schema_applies_through_the_tree() -> Result<(), String> {
-        let c = load_from(&SCHEMA_TREE, Registry::default())?;
+        let c = load(&SCHEMA_TREE, Registry::default())?;
         let entries = |path: &str| -> Result<Vec<String>, String> {
             let l = c
                 .listings
@@ -1049,7 +1061,7 @@ mod tests {
                 )),
             ],
         );
-        let err = load_from(&MISSING, Registry::default())
+        let err = load(&MISSING, Registry::default())
             .err()
             .unwrap_or_default();
         assert!(
@@ -1078,7 +1090,7 @@ mod tests {
                 )),
             ],
         );
-        let c = load_from(
+        let c = load(
             &SHADOW,
             Registry {
                 routes: vec!["/count", "/echo"],
@@ -1134,7 +1146,7 @@ mod tests {
 
     #[test]
     fn layouts_resolve_own_then_nearest_default() -> Result<(), String> {
-        let c = load_from(&LAYOUT_TREE, layouts())?;
+        let c = load(&LAYOUT_TREE, layouts())?;
         let doc = |path: &str| {
             c.docs
                 .iter()
@@ -1208,13 +1220,13 @@ mod tests {
                 b"---\ndefault_layout: post\n---\n",
             ))],
         );
-        assert!(load_from(&UNKNOWN, layouts()).is_err(), "unknown name");
+        assert!(load(&UNKNOWN, layouts()).is_err(), "unknown name");
         assert!(
-            load_from(&WRONG_KIND, layouts()).is_err(),
+            load(&WRONG_KIND, layouts()).is_err(),
             "doc template on a listing"
         );
         assert!(
-            load_from(&MISPLACED, layouts()).is_err(),
+            load(&MISPLACED, layouts()).is_err(),
             "default_* only in index.md"
         );
     }
@@ -1251,20 +1263,12 @@ mod tests {
                 DirEntry::Dir(Dir::new("blog", &[])),
             ],
         );
-        assert!(load_from(&CLASH, Registry::default()).is_err());
+        assert!(load(&CLASH, Registry::default()).is_err());
     }
 
     #[test]
     fn bad_name_fails() {
         static BAD: Dir = Dir::new("", &[DirEntry::File(File::new("Bad Name.md", b"x"))]);
-        assert!(load_from(&BAD, Registry::default()).is_err());
-    }
-
-    #[test]
-    fn real_content_loads() -> Result<(), String> {
-        let c = load(crate::routes::registry())?;
-        assert!(c.home.is_some(), "content/index.md is the home page");
-        assert!(c.docs.iter().any(|d| d.path == "/code/inkpot"));
-        Ok(())
+        assert!(load(&BAD, Registry::default()).is_err());
     }
 }
