@@ -1,8 +1,14 @@
+# site/ is the docs site, an unpublished member kept out of the crate by
+# `include` below.
+[workspace]
+members = [".", "site"]
+resolver = "3"
+
 [package]
 name = "sherwood"
 # The successor to the Sailfish-based sherwood 0.9: a clean break, released as
 # the next minor while still pre-1.0.
-version = "0.10.0-alpha.1"
+version = "0.10.0-alpha.2"
 edition = "2024"
 description = "Websites from a Markdown content tree plus server-side routes, served as HTML and over SSH."
 license = "MIT"

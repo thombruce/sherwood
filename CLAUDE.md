@@ -10,7 +10,8 @@ Sibling repos evolve together: `../thombruce.com` (consumer) and `../drizzle` (`
 
 ## Commands
 
-- `cargo build` / `cargo test` / `cargo fmt` / `cargo clippy --all-targets`
+- `cargo build` / `cargo test --workspace` / `cargo fmt --all` / `cargo clippy --workspace --all-targets`
+- `cargo run -p sherwood-site` serves the docs site locally; `cargo run -p sherwood-site -- _site` exports it
 
 Rust edition 2024. Strict clippy config in `Cargo.toml` `[lints.clippy]`: panic-prone patterns (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects`, `as_conversions`, etc.) are **denied** — a long-running server must not panic. `pedantic`/`nursery` warn. `cargo clippy` must be clean. Test modules carry `#[allow(clippy::panic_in_result_fn)]`.
 
@@ -26,3 +27,4 @@ Tests live in `#[cfg(test)]` modules beside the code. Content-walk tests build i
 - `markdown.rs` — Markdown → HTML / plain text (pulldown-cmark).
 - `ssh.rs` — the SSH/TUI frontend: Doc and Listing screens, nav keys, pagination, scrolling; renders via ratatui into a `Vec` drained down the channel. Host key from `$SSH_HOST_KEY`, else ephemeral.
 - `assets.rs` — serves drizzle-css's `CSS_MIN`.
+- `site/` — the docs site (`sherwood-site`, unpublished workspace member on `path = ".."`), exported and deployed to GitHub Pages at sherwood.thombruce.com by `.github/workflows/pages.yml` on push to `main`. Update its `content/` alongside API changes.

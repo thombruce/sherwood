@@ -17,5 +17,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
-      - run: cargo clippy --all-targets
-      - run: cargo test
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo test --workspace

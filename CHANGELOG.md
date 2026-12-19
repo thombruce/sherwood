@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.2] - 2026-12-19
+
+### Added
+
+- `Site::export(dir)` writes a site as static files: each doc and listing as
+  `<path>/index.html`, plus `style.css` and `404.html`. A site with registered
+  routes is refused, since those need a server.
+- The docs site, `site/`, built with Sherwood and exported to GitHub Pages at
+  [sherwood.thombruce.com](https://sherwood.thombruce.com), replacing the 0.9 docs.
+
 ### Changed
 
 - `drizzle-css` is required as `0.1.7` (any compatible 0.1.x) instead of exactly
