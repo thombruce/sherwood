@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "sherwood"
-version = "0.10.0-alpha.1"
+version = "0.10.0-alpha.2"
 dependencies = [
  "axum",
  "drizzle-css",
@@ -2739,6 +2739,15 @@ dependencies = [
  "russh",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "sherwood-site"
+version = "0.1.0"
+dependencies = [
+ "include_dir",
+ "sherwood",
+ "tokio",
 ]
 
 [[package]]

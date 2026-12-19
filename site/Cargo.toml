@@ -1,0 +1,32 @@
+[package]
+name = "sherwood-site"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The Sherwood docs site, built with Sherwood."
+
+[dependencies]
+# The engine from this checkout, so the docs can use an API the moment it lands.
+sherwood = { path = ".." }
+include_dir = "0.7.4"
+tokio = { version = "1.53.1", features = ["full"] }
+
+[lints.clippy]
+# UM, ACTUALLY
+pedantic = { level = "warn", priority = -1 }
+# DEVELOPING LINTS
+nursery = { level = "warn", priority = -1 }
+# DENY PANICS
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
