@@ -1,0 +1,45 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - navigation [ref=e3]:
+      - link "Home" [ref=e4] [cursor=pointer]:
+        - /url: /index.html
+      - link "About" [ref=e5] [cursor=pointer]:
+        - /url: /about.html
+      - link "First Post" [ref=e6] [cursor=pointer]:
+        - /url: /blog/first-post.html
+  - navigation "breadcrumb" [ref=e7]:
+    - list [ref=e8]:
+      - listitem [ref=e9]:
+        - link "Home" [ref=e10] [cursor=pointer]:
+          - /url: /index.html
+      - listitem [ref=e11]:
+        - text: /
+        - link "Blog" [ref=e12] [cursor=pointer]:
+          - /url: /blog/index.html
+      - listitem [ref=e13]: /First Post
+  - main [ref=e14]:
+    - heading "First Post" [level=1] [ref=e15]
+    - paragraph [ref=e16]:
+      - text: A nested page lives at
+      - code [ref=e17]: content/blog/first-post.md
+      - text: and outputs to
+      - code [ref=e18]: _site/blog/first-post.html
+      - text: . Breadcrumb navigation reflects the directory hierarchy.
+    - heading "Code block" [level=2] [ref=e19]
+    - code [ref=e21]: "function greet(name) { return `Hello, ${name}!`; }"
+    - heading "Table" [level=2] [ref=e22]
+    - table [ref=e23]:
+      - rowgroup [ref=e24]:
+        - row "Item Value" [ref=e25]:
+          - columnheader "Item" [ref=e26]
+          - columnheader "Value" [ref=e27]
+      - rowgroup [ref=e28]:
+        - row "Sherwood static site generator" [ref=e29]:
+          - cell "Sherwood" [ref=e30]
+          - cell "static site generator" [ref=e31]
+        - row "Drizzle classless CSS framework" [ref=e32]:
+          - cell "Drizzle" [ref=e33]
+          - cell "classless CSS framework" [ref=e34]
+  - navigation "page navigation" [ref=e35]:
+    - link "← About" [ref=e36] [cursor=pointer]:
+      - /url: /about.html

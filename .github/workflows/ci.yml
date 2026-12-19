@@ -5,61 +5,17 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
-
 jobs:
-  test:
-    name: test (${{ matrix.features }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        features:
-          - default
-          - "--no-default-features"
-          - "--no-default-features --features cli"
-          - "--no-default-features --features default-template"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: cargo build
-        run: cargo build ${{ matrix.features != 'default' && matrix.features || '' }}
-      - name: cargo test
-        run: cargo test ${{ matrix.features != 'default' && matrix.features || '' }}
-
-  fmt:
-    name: rustfmt
+  check:
+    name: Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets -- -D warnings
-
-  site:
-    name: site (dogfood)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p sherwood-site --all-targets -- -D warnings
-      - name: build the site
-        run: cargo run -p sherwood-site -- build --content-dir site/content --output-dir site/_site
+      # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
+      - run: cargo clippy --all-targets
+      - run: cargo test

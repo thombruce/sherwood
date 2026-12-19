@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Home · Sherwood</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Sherwood</a>
+      <nav class="site-nav">
+        
+          
+            <a href="/" aria-current="page">Home</a>
+          
+        
+          
+            <a href="/getting-started/">Getting Started</a>
+          
+        
+          
+            <a href="/guide/">Guide</a>
+          
+        
+        <a class="external" href="https://github.com/thombruce/sherwood">GitHub</a>
+      </nav>
+    </header>
+
+    
+
+    <main class="content">
+      <h1>Sherwood</h1>
+<p>A small, opinionated <strong>static site generator</strong> written in Rust. Markdown (and
+more) in, a clean static site out — with pretty URLs, live-reload, and a
+library API you can build your own site on.</p>
+<p>This very site is built with Sherwood, using Sherwood as a library. If the
+build were awkward, you’d be reading about it here.</p>
+<h2>Why Sherwood</h2>
+<ul>
+<li><strong>Dual delivery.</strong> Use the <code>sherwood</code> binary for zero-config builds, or depend
+on the crate and bring your own templates.</li>
+<li><strong>Pretty URLs.</strong> Every page is written as <code>&lt;dir&gt;/index.html</code>, so it serves at
+a clean trailing-slash URL.</li>
+<li><strong>Pluggable parsers.</strong> Markdown ships built in; add your own content format
+by implementing one trait.</li>
+<li><strong>Live reload.</strong> <code>sherwood serve</code> watches your content and refreshes the
+browser on save.</li>
+</ul>
+<h2>Get going</h2>
+<pre><code class="language-bash">cargo install sherwood
+sherwood build      # content/ -&gt; _site/
+sherwood serve      # dev server at http://127.0.0.1:4000
+</code></pre>
+<p>Head to <a href="/getting-started/">Getting Started</a> for the full tour, or the
+<a href="/guide/">Guide</a> to build on the library.</p>
+
+    </main>
+
+    
+      <nav class="pager" aria-label="page navigation">
+        
+          <span></span>
+        
+        
+          <a class="pager-next" rel="next" href="/getting-started/">Getting Started &#8594;</a>
+        
+      </nav>
+    
+
+    <footer class="site-footer">
+      <p>Built with <a href="https://github.com/thombruce/sherwood">Sherwood</a> — this site is its own dogfood.</p>
+    </footer>
+  </body>
+</html>

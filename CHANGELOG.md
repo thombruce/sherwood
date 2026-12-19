@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.1] - 2026-12-19
+
+A clean break. Sherwood is no longer a static site generator: it is now the
+engine extracted from [thombruce.com](https://github.com/thombruce/thombruce.com),
+which serves a Markdown content tree plus server-side routes from one binary,
+as HTML over HTTP and as a terminal UI over SSH. Nothing from 0.9 carries over;
+0.9 remains at the `v0.9.0` tag. Released as the next minor because Sherwood
+is pre-1.0. This pre-release is consumed as a git dependency and is not
+published to crates.io.
+
+### Added
+
+- `Site::new(&CONTENT)` builds a site from a content tree embedded with
+  `include_dir!`. `.route(path, factory)` adds dynamic routes, `.layout()` /
+  `.index_layout()` add layouts (a layout named like a built-in replaces it),
+  `.serve()` runs HTTP on `$PORT` and SSH on `$SSH_PORT`.
+- Document-driven content: files are pages, directories are listings, with
+  optional flat frontmatter, per-directory schemas (`required`, `sort`,
+  `strict`), and inherited layout defaults.
+- Built-in `post` layout; `page()` frame for a site's dynamic pages;
+  drizzle-css served at `/style.css`.
+
 ## [0.9.0] - 2026-07-12
 
 Identical to 0.6.0 apart from the version number. This is the first release of

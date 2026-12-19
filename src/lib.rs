@@ -1,77 +1,167 @@
-//! A small, opinionated static site generator: Markdown content in, HTML site
-//! out, with pretty URLs, built-in navigation context, and pluggable content
-//! parsers.
+//! Sherwood: a website from a Markdown content tree plus server-side routes,
+//! served as HTML over HTTP and as a terminal UI over SSH.
 //!
-//! Sherwood is dual-delivery — the same crate ships:
+//! A site embeds its `content/` directory and hands it to a [`Site`], adding
+//! any dynamic routes of its own:
 //!
-//! - **A binary.** `cargo install sherwood`, then `sherwood build` /
-//!   `sherwood serve` over a `content/` directory of Markdown files with YAML
-//!   (`---`) or TOML (`+++`) frontmatter. `serve` watches the content tree and
-//!   live-reloads the browser on change.
-//! - **A library.** Depend on the crate, bring your own templates, and drive
-//!   [`build_site`] with a render closure — or wrap your renderer in
-//!   `run_cli` (feature `cli`) for a ready-made `build`/`serve` CLI.
+//! ```ignore
+//! static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 //!
-//! # Pipeline
-//!
-//! [`build_site`] walks the content tree and dispatches each file to the
-//! [`ContentParser`] registered for its extension in a [`ParserRegistry`];
-//! files no parser claims are copied through verbatim as static assets. Every
-//! page then gets a [`PageContext`] (nav, breadcrumbs, prev/next, the full
-//! page corpus) and is rendered by your closure to a pretty URL:
-//! `content/blog/post.md` → `_site/blog/post/index.html`, served as
-//! `/blog/post/`.
-//!
-//! ```no_run
-//! use sherwood::{BuildError, ParserRegistry, SiteConfig, build_site};
-//!
-//! fn main() -> Result<(), BuildError> {
-//!     let config = SiteConfig::new()
-//!         .with_content_dir("content")
-//!         .with_output_dir("_site");
-//!     build_site(
-//!         &config,
-//!         &ParserRegistry::default(),
-//!         // Any templating you like; return the final HTML for one page.
-//!         |page, _ctx| Ok(format!("<h1>{}</h1>{}", page.frontmatter.title, page.content_html)),
-//!         |page| println!("built {}", page.url),
-//!     )
-//! }
+//! Site::new(&CONTENT)
+//!     .route("/count", count::route)
+//!     .layout(project::LAYOUT)
+//!     .serve()
+//!     .await
 //! ```
 //!
-//! # Cargo features
-//!
-//! Both are enabled by default; the `sherwood` binary needs both.
-//!
-//! - `cli` — the clap `build`/`serve` CLI (`run_cli`, `try_run_cli`, `Asset`)
-//!   with a file-watching, live-reloading dev server.
-//! - `default-template` — the bundled Sailfish template and stylesheet
-//!   (`render_page`, `DEFAULT_STYLE`).
-//!
-//! With `default-features = false` the headless core remains: [`build_site`],
-//! the parser API, and the nav types — no clap, tokio, axum, or sailfish in
-//! your dependency tree.
+//! The site's name (the `<title>` suffix) is the `site` key in the root
+//! `index.md` frontmatter. The engine serves the drizzle-css stylesheet at
+//! `/style.css`.
 
-mod core;
+use std::net::SocketAddr;
+use std::sync::Arc;
 
-#[cfg(feature = "cli")]
-mod cli;
+use axum::Router;
+use include_dir::Dir;
+use layouts::Layouts;
+use tokio::signal;
 
-#[cfg(feature = "default-template")]
-mod default_template;
+mod assets;
+pub mod content;
+pub mod layouts;
+pub mod markdown;
+mod routes;
+mod ssh;
+mod view;
 
-pub use core::build::{BuildError, build_site};
-pub use core::config::SiteConfig;
-pub use core::content::frontmatter::{FrontMatter, FrontmatterError, split_frontmatter};
-pub use core::content::page::{Page, PageError};
-pub use core::content::parser::{
-    ContentParser, MarkdownParser, Parsed, ParserError, ParserRegistry, markdown_to_html,
-};
-pub use core::nav::{Breadcrumb, NavItem, PageContext};
-pub use gray_matter::Pod;
+pub use content::Content;
+pub use layouts::{DocLayout, IndexLayout};
+pub use routes::Factory;
+pub use view::page;
+// Layouts build terminal text from ratatui types; re-exported so a site uses
+// the engine's exact (pinned) version.
+pub use ratatui;
 
-#[cfg(feature = "cli")]
-pub use cli::{Asset, CliError, run_cli, try_run_cli, try_run_cli_from};
+// A site: its content tree, and the routes and layouts it registers in code.
+pub struct Site {
+    content: &'static Dir<'static>,
+    routes: Vec<(&'static str, Factory)>,
+    layouts: Layouts,
+}
 
-#[cfg(feature = "default-template")]
-pub use default_template::{DEFAULT_STYLE, render_page};
+impl Site {
+    #[must_use]
+    pub fn new(content: &'static Dir<'static>) -> Self {
+        Self {
+            content,
+            routes: Vec::new(),
+            layouts: Layouts::default(),
+        }
+    }
+
+    // Register a dynamic route. Registered routes win: content at the same
+    // path is skipped with a warning.
+    #[must_use]
+    pub fn route(mut self, path: &'static str, factory: Factory) -> Self {
+        self.routes.push((path, factory));
+        self
+    }
+
+    // Register a doc layout; one named like a built-in replaces it.
+    #[must_use]
+    pub fn layout(mut self, layout: DocLayout) -> Self {
+        self.layouts.add_doc(layout);
+        self
+    }
+
+    // Register a listing layout; one named like a built-in replaces it.
+    #[must_use]
+    pub fn index_layout(mut self, layout: IndexLayout) -> Self {
+        self.layouts.add_index(layout);
+        self
+    }
+
+    /// Discover all content. Content at a registered path is skipped (with a
+    /// warning).
+    ///
+    /// # Errors
+    /// Malformed content: bad frontmatter or names, route clashes, unknown
+    /// layout names.
+    pub fn load(&self) -> Result<Arc<Content>, String> {
+        let registry = routes::registry(&self.routes, &self.layouts);
+        let mut content = content::load(self.content, registry)?;
+        content.layouts = self.layouts.clone();
+        Ok(Arc::new(content))
+    }
+
+    // The HTTP router for loaded content.
+    pub fn router(&self, content: &Arc<Content>) -> Router {
+        routes::app(content, &self.routes)
+    }
+
+    /// Load content, then serve HTTP on `$PORT` (default 3000) and SSH on
+    /// `$SSH_PORT` (default 2222) until SIGTERM/Ctrl+C.
+    ///
+    /// # Errors
+    /// Malformed content (see [`Site::load`]), or the HTTP listener failing.
+    pub async fn serve(self) -> Result<(), Box<dyn std::error::Error>> {
+        let content = self.load().map_err(std::io::Error::other)?;
+        let app = self.router(&content);
+
+        // Render (and most PaaS) inject the HTTP port via $PORT; fall back for local dev.
+        // SSH binds a high port locally (privileged ports need root); a host maps :22 to it.
+        let http_addr = SocketAddr::from(([0, 0, 0, 0], env_port("PORT", 3000)));
+        let ssh_addr = format!("0.0.0.0:{}", env_port("SSH_PORT", 2222));
+
+        // SSH frontend runs in the background; when the HTTP server returns on
+        // shutdown, the process exits and this task is dropped.
+        // ponytail: no graceful shutdown for SSH connections yet — add if abrupt
+        // disconnects on redeploy become a problem.
+        tokio::spawn(async move {
+            if let Err(err) = ssh::serve(ssh_addr, content).await {
+                eprintln!("ssh server error: {err}");
+            }
+        });
+
+        // run our app with hyper, listening on all interfaces (required in a container)
+        let listener = tokio::net::TcpListener::bind(http_addr).await?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+
+        Ok(())
+    }
+}
+
+fn env_port(var: &str, default: u16) -> u16 {
+    std::env::var(var)
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(default)
+}
+
+// Resolves when the process receives Ctrl+C or SIGTERM (sent by the host on deploy/stop).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        // On error installing the handler, never resolve so the other branch still works.
+        if signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    // unix-only; the host and local dev are both Linux. Add a #[cfg(not(unix))]
+    // fallback if a Windows target ever appears.
+    let terminate = async {
+        match signal::unix::signal(signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}

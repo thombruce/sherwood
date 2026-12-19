@@ -1,46 +1,55 @@
-[workspace]
-members = [".", "site"]
-resolver = "3"
-
 [package]
 name = "sherwood"
-version = "0.9.0"
+# The successor to the Sailfish-based sherwood 0.9: a clean break, released as
+# the next minor while still pre-1.0.
+version = "0.10.0-alpha.1"
 edition = "2024"
-description = "A small, opinionated static site generator. Markdown content + Sailfish templates, with pretty URLs, file-watch live reload, and a high-level CLI helper for downstream binaries."
+description = "Websites from a Markdown content tree plus server-side routes, served as HTML and over SSH."
 license = "MIT"
 repository = "https://github.com/thombruce/sherwood"
-homepage = "https://github.com/thombruce/sherwood"
 readme = "README.md"
-keywords = ["static-site", "ssg", "markdown", "sailfish", "blog"]
-categories = ["command-line-utilities", "web-programming"]
-# The dogfooding site (site/) is a separate, unpublished workspace member.
-# Keep it out of the published `sherwood` crate.
-exclude = ["/site"]
-
-[features]
-default = ["cli", "default-template"]
-cli = ["dep:axum", "dep:clap", "dep:tokio", "dep:tower-http", "dep:notify-debouncer-mini"]
-default-template = ["dep:sailfish"]
-
-[[bin]]
-name = "sherwood"
-required-features = ["cli", "default-template"]
+keywords = ["website", "markdown", "ssh", "axum", "tui"]
+categories = ["web-programming::http-server", "command-line-interface"]
+# fixtures/ is test content only.
+include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]
-gray_matter = { version = "0.3.2", features = ["toml"] }
+axum = "0.8.9"
+drizzle-css = "=0.1.7"
+include_dir = "0.7.4"
+maud = { version = "0.27.0", features = ["axum"] }
 pulldown-cmark = "0.13.4"
-thiserror = "2.0.18"
-walkdir = "2.5.0"
+rand = "0.10.2"
+# Two unstable features are opt-in APIs we depend on: draining the backend's
+# ANSI buffer to flush over SSH (backend-writer) and exact wrapped-line counts
+# for scroll clamping (rendered-line-info). ponytail: pin exact; a ratatui bump
+# may rename/stabilise them — revisit ssh.rs's render/scroll if so.
+ratatui = { version = "=0.30.2", features = [
+    "unstable-backend-writer",
+    "unstable-rendered-line-info",
+] }
+russh = "0.62.5"
+tokio = { version = "1.53.1", features = ["full"] }
 
-axum = { version = "0.8.9", features = ["tokio", "ws"], optional = true }
-clap = { version = "4.6.1", features = ["derive"], optional = true }
-tokio = { version = "1.52.3", features = ["full"], optional = true }
-tower-http = { version = "0.6.11", features = ["fs"], optional = true }
-notify-debouncer-mini = { version = "0.7", optional = true }
-
-sailfish = { version = "0.11.1", optional = true }
+[lints.clippy]
+# UM, ACTUALLY
+pedantic = { level = "warn", priority = -1 }
+# DEVELOPING LINTS
+nursery = { level = "warn", priority = -1 }
+# DENY PANICS
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
 
 [dev-dependencies]
-tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
+tower = { version = "0.5.3", features = ["util"] }

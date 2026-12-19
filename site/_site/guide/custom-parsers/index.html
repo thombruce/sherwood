@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Custom Parsers · Sherwood</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/">Sherwood</a>
+      <nav class="site-nav">
+        
+          
+            <a href="/">Home</a>
+          
+        
+          
+            <a href="/getting-started/">Getting Started</a>
+          
+        
+          
+            <a href="/guide/">Guide</a>
+          
+        
+        <a class="external" href="https://github.com/thombruce/sherwood">GitHub</a>
+      </nav>
+    </header>
+
+    
+      <nav class="breadcrumb" aria-label="breadcrumb">
+        <ol>
+          
+            
+              <li><a href="/">Home</a></li>
+            
+          
+            
+              <li><a href="/guide/">Guide</a></li>
+            
+          
+            
+              <li aria-current="page">Custom Parsers</li>
+            
+          
+        </ol>
+      </nav>
+    
+
+    <main class="content">
+      <h1>Custom Parsers</h1>
+<p>Sherwood parses content through a small trait, so you can teach it formats
+beyond the built-in Markdown. A parser turns one file’s raw source into a
+<code>Parsed</code> payload; it never deals with paths or URLs.</p>
+<pre><code class="language-rust">use std::path::Path;
+use sherwood::{ContentParser, FrontMatter, Parsed, ParserError, Pod};
+
+struct ShoutParser;
+
+impl ContentParser for ShoutParser {
+    fn extensions(&amp;self) -&gt; &amp;[&amp;str] {
+        &amp;["shout"]
+    }
+
+    fn parse(&amp;self, source: &amp;str, _path: &amp;Path) -&gt; Result&lt;Parsed, ParserError&gt; {
+        let mut lines = source.lines();
+        let title = lines.next().unwrap_or("").to_string();
+        let body = lines.collect::&lt;Vec&lt;_&gt;&gt;().join(" ").to_uppercase();
+        Ok(Parsed {
+            frontmatter: FrontMatter { title, data: Pod::Null },
+            content_html: format!("&lt;p&gt;{body}&lt;/p&gt;"),
+            excerpt_html: None,
+        })
+    }
+}
+</code></pre>
+<p>Register it on a <code>ParserRegistry</code> and pass that to the build:</p>
+<pre><code class="language-rust">use std::sync::Arc;
+use sherwood::ParserRegistry;
+
+let mut registry = ParserRegistry::default(); // markdown built in
+registry.register(Arc::new(ShoutParser));
+</code></pre>
+<p>Now any <code>.shout</code> file becomes a page. Files whose extension no parser claims
+are copied verbatim to the mirrored output path, so assets (images, downloads)
+can sit in the content tree next to the pages that use them.</p>
+<h2>Reusing frontmatter</h2>
+<p>If your format uses the same <code>---</code> / <code>+++</code> frontmatter convention as Markdown,
+call the public <code>split_frontmatter</code> helper instead of reinventing it:</p>
+<pre><code class="language-rust">let (frontmatter, body) = sherwood::split_frontmatter(source)?;
+</code></pre>
+<p>Formats with their own metadata convention — like <code>ShoutParser</code> above, which
+takes the title from the first line — simply ignore it.</p>
+
+    </main>
+
+    
+      <nav class="pager" aria-label="page navigation">
+        
+          <span></span>
+        
+        
+          <a class="pager-next" rel="next" href="/guide/library-api/">Using the Library &#8594;</a>
+        
+      </nav>
+    
+
+    <footer class="site-footer">
+      <p>Built with <a href="https://github.com/thombruce/sherwood">Sherwood</a> — this site is its own dogfood.</p>
+    </footer>
+  </body>
+</html>
