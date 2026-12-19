@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `drizzle-css` is required as `0.1.7` (any compatible 0.1.x) instead of exactly
+  `=0.1.7`, so Drizzle patch releases flow through without a Sherwood release.
+
 ## [0.10.0-alpha.1] - 2026-12-19
 
 A clean break. Sherwood is no longer a static site generator: it is now the
