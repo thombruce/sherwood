@@ -61,7 +61,9 @@ Decided while implementing:
   Revisit if sites end up cloning the same handful of values into every route.
 - **No `Site::merge(Router)` yet.** axum's `Router` doesn't expose its paths,
   so a merged router can't be checked against content, and axum *panics* on
-  overlapping routes: a content file could stop the server booting. Closure
+  overlapping routes: a content file could stop the server booting. It also
+  panics merging a router that has its own fallback, and Sherwood always sets
+  one. Closure
   routes cover what merge would. If a site needs to mount a ready-made router,
   add `Site::nest(prefix, Router)` instead, reserving the whole prefix so
   content under it is skipped like a registered route.

@@ -290,6 +290,14 @@ mod tests {
                 "{path}"
             );
         }
+        // www_redirect is outermost: a redirect never reaches site layers.
+        let req = Request::builder()
+            .uri("/about")
+            .header(HOST, "www.thombruce.com")
+            .body(Body::empty())?;
+        let res = app.oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
+        assert!(res.headers().get("x-layer").is_none());
         Ok(())
     }
 
