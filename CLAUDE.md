@@ -28,5 +28,5 @@ Tests live in `#[cfg(test)]` modules beside the code. Content-walk tests build i
 - `layouts/` — `Layouts` (runtime set: built-in `post` plus the site's), `DocLayout`/`IndexLayout`, the dispatchers with built-in fallbacks (`default.rs`), and public helpers for writing layouts.
 - `markdown.rs` — Markdown → HTML / plain text (pulldown-cmark).
 - `ssh.rs` — the SSH/TUI frontend: Doc and Listing screens, nav keys (none for route entries, which have no screen yet), pagination, scrolling; renders via ratatui into a `Vec` drained down the channel. Host key passed in from `Config` (`$SSH_HOST_KEY`), else ephemeral.
-- `assets.rs` — serves drizzle-css's `CSS_MIN`.
+- `assets.rs` — serves drizzle-css's `CSS_MIN`, fingerprinted: pages link `/style.css?v=<hash>` (`stylesheet_href`), served `immutable`; any other query gets `no-cache`.
 - `site/` — the docs site (`sherwood-site`, unpublished workspace member on `path = ".."`), exported and deployed to GitHub Pages at sherwood.thombruce.com by `.github/workflows/pages.yml` on push to `main`. Update its `content/` alongside API changes.
