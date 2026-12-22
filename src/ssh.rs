@@ -36,9 +36,13 @@ use crate::markdown;
 // Clear the screen and home the cursor (erase display, cursor to top-left).
 const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
 
-pub async fn serve(addr: String, content: Arc<Content>) -> std::io::Result<()> {
+pub async fn serve(
+    addr: SocketAddr,
+    host_key_pem: Option<&str>,
+    content: Arc<Content>,
+) -> std::io::Result<()> {
     let config = Arc::new(Config {
-        keys: vec![host_key()?],
+        keys: vec![host_key(host_key_pem)?],
         ..Config::default()
     });
 
@@ -46,12 +50,13 @@ pub async fn serve(addr: String, content: Arc<Content>) -> std::io::Result<()> {
     server.run_on_address(config, addr).await
 }
 
-// Load the SSH host key from $SSH_HOST_KEY (an OpenSSH-format private key) so
-// the fingerprint stays stable across deploys. Falls back to an ephemeral key
-// when unset — fine for local dev, but a redeploy then changes the fingerprint.
-fn host_key() -> std::io::Result<PrivateKey> {
-    std::env::var("SSH_HOST_KEY").map_or_else(
-        |_| {
+// The SSH host key from $SSH_HOST_KEY (an OpenSSH-format private key) so the
+// fingerprint stays stable across deploys. Falls back to an ephemeral key when
+// unset — fine for local dev, but a redeploy then changes the fingerprint.
+fn host_key(pem: Option<&str>) -> std::io::Result<PrivateKey> {
+    pem.map_or_else(
+        || {
+            tracing::warn!("SSH_HOST_KEY unset: using an ephemeral host key");
             PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519)
                 .map_err(std::io::Error::other)
         },

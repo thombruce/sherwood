@@ -9,6 +9,9 @@ use axum::{
     routing::{MethodRouter, get},
 };
 
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
+
 use crate::assets;
 use crate::content::{Content, Registry};
 use crate::layouts::Layouts;
@@ -44,8 +47,9 @@ pub fn registry(routes: &[(&'static str, Factory)], layouts: &Layouts) -> Regist
 // (all pre-rendered at startup), the stylesheet, the site's registered
 // routes, and a 404 fallback. Adding content needs no edit here — routes
 // derive from the content/ tree.
-// Site layers wrap every route and the fallback; `www_redirect` stays
-// outermost so a redirect skips them.
+// Site layers wrap every route and the fallback; `www_redirect` sits outside
+// them so a redirect skips them, and request logging outside that so every
+// response (redirects included) is logged at info.
 pub fn app(
     content: &Arc<Content>,
     registered: &[(&'static str, Factory)],
@@ -75,6 +79,11 @@ pub fn app(
         .iter()
         .fold(router, |router, wrap| wrap(router))
         .layer(from_fn(www_redirect))
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
 }
 
 // A handler that serves one pre-rendered HTML string, cloned per request (the
@@ -129,7 +138,7 @@ mod tests {
             .layout(SHOUT)
     }
 
-    fn test_app() -> Result<Router, String> {
+    fn test_app() -> Result<Router, crate::Error> {
         let site = test_site();
         Ok(site.router(&site.load()?))
     }

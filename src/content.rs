@@ -413,7 +413,7 @@ impl Loader {
     fn shadowed(&self, path: &str, source: &str) -> bool {
         let hit = self.registry.routes.contains(&path);
         if hit {
-            eprintln!("warning: {source}: skipped, {path} is a registered route");
+            tracing::warn!("{source}: skipped, {path} is a registered route");
         }
         hit
     }
