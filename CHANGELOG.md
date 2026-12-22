@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The stylesheet could be served stale for up to an hour after a deploy that
+  changed it (`/style.css` at a fixed URL with `max-age=3600`). Pages now link
+  `/style.css?v=<fingerprint>`, a hash of the CSS, served `immutable` for a
+  year; a bare or outdated URL is served `no-cache`.
+
 ## [0.10.0-alpha.4] - 2026-12-22
 
 Registered routes can join the nav, found building the guestbook (ROADMAP.md,

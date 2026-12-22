@@ -2,6 +2,7 @@
 // layouts/), and the 404.
 use maud::{DOCTYPE, Markup, html};
 
+use crate::assets;
 use crate::content::{Content, Doc, Listing};
 use crate::layouts;
 
@@ -17,7 +18,7 @@ pub fn page(title: &str, body: &Markup, content: &Content) -> String {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                link rel="stylesheet" href="/style.css";
+                link rel="stylesheet" href=(assets::stylesheet_href());
                 title {
                     (title)
                     @if let Some(site) = content.site_name() { " · " (site) }

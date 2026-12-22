@@ -24,6 +24,6 @@ use std::path::Path;
 Site::new(&CONTENT).export(Path::new("_site"))?;
 ```
 
-Each page becomes `<path>/index.html`, alongside `style.css` and a `404.html`. Links are root-relative, so serve the output at a domain's root, not a sub-path. You lose the SSH frontend, but any static host will do.
+Each page becomes `<path>/index.html`, alongside `style.css` and a `404.html`. Pages link the stylesheet with a fingerprint (`/style.css?v=…`) that changes whenever the CSS does; static hosts ignore the query, but browsers treat each version as a new file, so nobody sees a stale one. Links are root-relative, so serve the output at a domain's root, not a sub-path. You lose the SSH frontend, but any static host will do.
 
 These docs are exported this way and published to GitHub Pages; see the [site's source](https://github.com/thombruce/sherwood/tree/main/site).

@@ -195,6 +195,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pages_link_a_fingerprinted_stylesheet_cached_immutably() -> TestResult {
+        let req = Request::builder().uri("/about").body(Body::empty())?;
+        let body = body_string(test_app()?.oneshot(req).await?).await?;
+        let href = body
+            .split(r#"<link rel="stylesheet" href=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .ok_or("no stylesheet link")?;
+        assert!(href.starts_with("/style.css?v="), "{href}");
+
+        let cache_control = |res: &Response| {
+            res.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let linked = test_app()?
+            .oneshot(Request::builder().uri(href).body(Body::empty())?)
+            .await?;
+        assert_eq!(
+            cache_control(&linked).as_deref(),
+            Some("public, max-age=31536000, immutable")
+        );
+        // A bare or stale URL still serves the CSS, but must be revalidated.
+        for uri in ["/style.css", "/style.css?v=stale"] {
+            let res = test_app()?
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            assert_eq!(cache_control(&res).as_deref(), Some("no-cache"), "{uri}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn listing_links_its_entries() -> TestResult {
         // fixtures/code/inkpot.md has no frontmatter; it's titled by its heading.
         let req = Request::builder().uri("/code").body(Body::empty())?;
