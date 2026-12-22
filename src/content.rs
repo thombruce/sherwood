@@ -168,11 +168,15 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
         ..Loader::default()
     };
     loader.walk(root, "", None, &Schema::default())?;
+    let mut in_nav = HashSet::new();
     for &(path, label, order) in &loader.registry.nav {
         if !registered.contains(path) {
             return Err(format!(
                 "nav entry {label}: {path} is not a registered route"
             ));
+        }
+        if !in_nav.insert(path) {
+            return Err(format!("route {path} is given more than one nav entry"));
         }
         loader.nav.push((
             order,
@@ -1337,6 +1341,16 @@ mod tests {
         assert_eq!(
             load(&TREE, unregistered).err().as_deref(),
             Some("nav entry Nope: /nope is not a registered route")
+        );
+
+        let twice = Registry {
+            routes: vec!["/book"],
+            nav: vec![("/book", "Book", 2), ("/book", "Again", 4)],
+            ..Registry::default()
+        };
+        assert_eq!(
+            load(&TREE, twice).err().as_deref(),
+            Some("route /book is given more than one nav entry")
         );
         Ok(())
     }

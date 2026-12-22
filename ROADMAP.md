@@ -137,6 +137,9 @@ Candidates:
   the HTML and TUI renderers consume.
 - Routes optionally register a ratatui screen alongside their HTTP handler.
 
+Either way, route nav entries (`Site::nav`) then get SSH nav keys: today
+`NavLink::target` is `None` for a route and the TUI skips it.
+
 ## Decisions
 
 | Decision | Choice | Rejected | Why |

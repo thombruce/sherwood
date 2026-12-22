@@ -158,7 +158,7 @@ impl Site {
         self
     }
 
-    // Apply a tower layer (sessions, auth, tracing, compression) to every
+    // Apply a tower layer (sessions, auth, compression) to every
     // HTTP route, content pages included. Later calls wrap earlier ones.
     // HTTP only: SSH and `export` don't pass through it.
     #[must_use]
