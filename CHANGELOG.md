@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::layer` applies a tower layer to every HTTP route, content pages and
+  the 404 included. HTTP only: SSH and `export` don't pass through it.
+
+### Changed
+
+- `Site::route` takes any `Fn(Arc<Content>) -> MethodRouter + Send + Sync`, so
+  a route can capture state built in the site's `main`. Function items still
+  work unchanged.
+
+### Removed
+
+- The `Factory` type alias is no longer public; `Site::route` names its bound
+  directly.
+
 ## [0.10.0-alpha.2] - 2026-12-19
 
 ### Added

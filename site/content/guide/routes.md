@@ -6,7 +6,7 @@ order: 2
 
 A route registered in code serves anything content can't: forms, counters, API endpoints. It takes precedence over content at the same path (that content is skipped with a warning).
 
-A route is a function from the loaded content to an Axum `MethodRouter`:
+A route is a function (or closure) from the loaded content to an Axum `MethodRouter`:
 
 ```rust
 use std::sync::Arc;
@@ -25,4 +25,22 @@ Site::new(&CONTENT).route("/hello", hello)
 
 `page` wraps a body in the same frame as every other page: head, stylesheet, and nav. Add `axum` and `maud` to your dependencies to write routes.
 
+A route can be a closure, so it can use state built in your `main`: a database pool, a client, config. Clone it into each handler:
+
+```rust
+let pool = connect().await?;
+Site::new(&CONTENT).route("/guests", move |content| {
+    let pool = pool.clone();
+    get(move || guests(pool.clone(), Arc::clone(&content)))
+})
+```
+
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
+
+## Middleware
+
+`Site::layer` applies a tower layer (sessions, auth, tracing, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.
+
+```rust
+Site::new(&CONTENT).layer(tower_http::trace::TraceLayer::new_for_http())
+```

@@ -15,8 +15,14 @@ use crate::layouts::Layouts;
 use crate::view;
 
 // A route registered in code, built from the loaded content (for the nav and
-// page shell). The site supplies its own; the engine adds the stylesheet.
-pub type Factory = fn(Arc<Content>) -> MethodRouter;
+// page shell). The site supplies its own; the engine adds the stylesheet. A
+// closure, so it can capture state built in the site's `main` (a DB pool,
+// config). `Fn`, not `FnOnce`: a router can be built more than once.
+pub type Factory = Box<dyn Fn(Arc<Content>) -> MethodRouter + Send + Sync>;
+
+// A tower layer a site applies to the whole app, type-erased so `Site` can
+// hold a list of differently typed layers.
+pub type Wrap = Box<dyn Fn(Router) -> Router + Send + Sync>;
 
 const STYLESHEET: &str = "/style.css";
 
@@ -38,7 +44,13 @@ pub fn registry(routes: &[(&'static str, Factory)], layouts: &Layouts) -> Regist
 // (all pre-rendered at startup), the stylesheet, the site's registered
 // routes, and a 404 fallback. Adding content needs no edit here — routes
 // derive from the content/ tree.
-pub fn app(content: &Arc<Content>, registered: &[(&'static str, Factory)]) -> Router {
+// Site layers wrap every route and the fallback; `www_redirect` stays
+// outermost so a redirect skips them.
+pub fn app(
+    content: &Arc<Content>,
+    registered: &[(&'static str, Factory)],
+    layers: &[Wrap],
+) -> Router {
     let mut router = Router::new();
     for doc in &content.docs {
         let html = view::doc_page(doc, content);
@@ -55,11 +67,13 @@ pub fn app(content: &Arc<Content>, registered: &[(&'static str, Factory)]) -> Ro
     }
 
     let not_found = view::not_found(content);
-    router
-        .fallback(move || {
-            let html = not_found.clone();
-            async move { (StatusCode::NOT_FOUND, Html(html)) }
-        })
+    let router = router.fallback(move || {
+        let html = not_found.clone();
+        async move { (StatusCode::NOT_FOUND, Html(html)) }
+    });
+    layers
+        .iter()
+        .fold(router, |router, wrap| wrap(router))
         .layer(from_fn(www_redirect))
 }
 
@@ -241,6 +255,49 @@ mod tests {
         let req = Request::builder().uri("/count").body(Body::empty())?;
         let body = body_string(test_app()?.oneshot(req).await?).await?;
         assert_eq!(body, "registered");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn route_closure_captures_site_state() -> TestResult {
+        let greeting = Arc::new(String::from("from main"));
+        let site = test_site().route("/state", move |_| {
+            let greeting = Arc::clone(&greeting);
+            get(move || async move { greeting.to_string() })
+        });
+        let app = site.router(&site.load()?);
+        let req = Request::builder().uri("/state").body(Body::empty())?;
+        assert_eq!(body_string(app.oneshot(req).await?).await?, "from main");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn site_layer_wraps_content_routes_and_fallback() -> TestResult {
+        async fn tag(req: Request, next: Next) -> Response {
+            let mut res = next.run(req).await;
+            res.headers_mut()
+                .insert("x-layer", axum::http::HeaderValue::from_static("yes"));
+            res
+        }
+        let site = test_site().layer(from_fn(tag));
+        let app = site.router(&site.load()?);
+        for path in ["/about", "/count", "/nope"] {
+            let req = Request::builder().uri(path).body(Body::empty())?;
+            let res = app.clone().oneshot(req).await?;
+            assert_eq!(
+                res.headers().get("x-layer").and_then(|v| v.to_str().ok()),
+                Some("yes"),
+                "{path}"
+            );
+        }
+        // www_redirect is outermost: a redirect never reaches site layers.
+        let req = Request::builder()
+            .uri("/about")
+            .header(HOST, "www.thombruce.com")
+            .body(Body::empty())?;
+        let res = app.oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
+        assert!(res.headers().get("x-layer").is_none());
         Ok(())
     }
 
