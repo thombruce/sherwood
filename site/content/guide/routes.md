@@ -4,7 +4,7 @@ order: 2
 ---
 # Dynamic routes
 
-A route registered in code serves anything content can't: forms, counters, API endpoints. It takes precedence over content at the same path (that content is skipped with a warning).
+A route registered in code serves anything content can't: forms, counters, API endpoints. It takes precedence over content at the same path (that content is skipped with a warning). Registering a path twice, or `/style.css` (the engine's), fails at load.
 
 A route is a function (or closure) from the loaded content to an Axum `MethodRouter`:
 

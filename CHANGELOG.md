@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `Factory` type alias is no longer public; `Site::route` names its bound
   directly.
 
+### Fixed
+
+- Registering a path twice, or registering `/style.css` (the engine's), fails
+  at load with an error instead of panicking in axum at startup.
+
 ## [0.10.0-alpha.2] - 2026-12-19
 
 ### Added

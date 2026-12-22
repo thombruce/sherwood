@@ -147,8 +147,16 @@ impl Content {
 /// Walk a content tree into `Content`.
 ///
 /// # Errors
-/// Malformed frontmatter, bad names, route clashes, unknown layout names.
+/// Malformed frontmatter, bad names, route clashes, unknown layout names, a
+/// path registered more than once.
 pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
+    // axum panics on a duplicate route; fail here instead, before the router
+    // is built. ponytail: exact strings only, so `/a/{id}` vs `/a/{x}` still
+    // reaches axum's panic; parse path patterns if that ever bites.
+    let mut registered = HashSet::new();
+    if let Some(path) = registry.routes.iter().find(|p| !registered.insert(**p)) {
+        return Err(format!("route {path} is registered more than once"));
+    }
     let mut loader = Loader {
         registry,
         ..Loader::default()
@@ -1268,6 +1276,19 @@ mod tests {
             ],
         );
         assert!(load(&CLASH, Registry::default()).is_err());
+    }
+
+    #[test]
+    fn duplicate_registered_route_fails() {
+        let registry = Registry {
+            routes: vec!["/style.css", "/count", "/style.css"],
+            ..Registry::default()
+        };
+        let err = load(&Dir::new("", &[]), registry).err();
+        assert_eq!(
+            err.as_deref(),
+            Some("route /style.css is registered more than once")
+        );
     }
 
     #[test]
