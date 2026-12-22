@@ -96,13 +96,26 @@ Decided while implementing:
 
 ### 3. Database
 
-- **`sqlx`**: async, compile-time-checked SQL, SQLite and Postgres,
-  `sqlx::migrate!` embeds migrations in the binary.
-- **SQLite by default** (Fly volume; LiteFS or Turso if replication is ever
-  needed). Postgres remains available through the same crate.
-- In the engine, at most an optional `db` feature: a pool in state and
-  migrations run at startup. Until a second site needs it, sites wire sqlx
-  themselves through step 1.
+**The engine bakes in no database**, relational or otherwise. A site picks its
+own and captures the pool or client in route closures (step 1); Sherwood never
+needs to know which. Baking one in would add a heavy dependency and a choice
+sites can't undo.
+
+For sites, the recommended default:
+
+- **`sqlx`**: async, compile-time-checked SQL, `sqlx::migrate!` embeds
+  migrations in the binary. Supports Postgres, MySQL/MariaDB and SQLite (SQL
+  Server was dropped in 0.7). SeaORM and Diesel cover the same three.
+- **SQLite** for a single-machine site (Fly volume; LiteFS or Turso if
+  replication is ever needed). Turso/libSQL has its own `libsql` crate.
+- Other stores work the same way through step 1: MongoDB (the official
+  `mongodb` driver), Redis (`redis`, `fred`), or anything with a Rust client.
+
+Where the engine itself needs persistence (SSH key → user, step 4), it asks
+the site through a small hook rather than owning storage. Sessions don't
+force a choice either: `tower-sessions` has stores for sqlx (all three),
+MongoDB and Redis. An optional engine feature (e.g. a ready-made SQLite
+implementation of the hook) only if sites end up repeating the same code.
 
 ### 4. Sessions, auth, forms
 
@@ -129,9 +142,11 @@ Candidates:
 | Decision | Choice | Rejected | Why |
 |---|---|---|---|
 | Ecosystem stance | Expose axum/tower | Sherwood-specific wrappers | Existing crates are mature; wrappers add API to maintain and block access |
-| Database access | `sqlx` | Diesel, SeaORM | Async-native, compile-time checks, embedded migrations. Diesel is sync. SeaORM sits on sqlx and can be added later |
+| Database in the engine | None; sites bring their own | Built-in `sqlx`, relational-only support | Step 1 makes any store usable; a built-in DB is a heavy dependency and a choice sites can't undo |
+| Recommended for sites | `sqlx` | Diesel, SeaORM | Async-native, compile-time checks, embedded migrations, Postgres/MySQL/SQLite. Diesel is sync. SeaORM sits on sqlx and can be added later |
 | ORM | None | Any | Raw SQL is enough until it isn't; an ORM is an easy later addition, a hard removal |
-| Default database | SQLite | Postgres-first | Fits one binary on one machine; no extra service |
+| Default database for sites | SQLite | Postgres-first | Fits one binary on one machine; no extra service |
+| Engine-owned data (SSH identity) | A hook the site implements | Engine-managed tables | Keeps the engine storage-agnostic |
 | Auth | `axum-login` + `tower-sessions` | Home-grown | Security code should be the widely reviewed kind |
 | Engine-owned features | SSH identity, SSH parity for dynamic pages | DB, auth, forms in core | Only the two-frontend concerns are unique to Sherwood |
 | Driver | Second site built as an app | Designing the API up front | Matches "API grows from what sites need" |
@@ -154,9 +169,38 @@ Not planned; recorded so they're picked up when a site needs them.
 Deliberately skipped: a plugin system, config files beyond environment
 variables, a bespoke auth system.
 
-## The second site
+## The second site: a guestbook with accounts
 
-Build it as an app, e.g. a guestbook or link board: database writes, forms,
-login (including by SSH key), and a dynamic page shown on both frontends. When
-it is built without workarounds, Sherwood's API is ready for crates.io
-(thombruce/thombruce.com#28).
+Built as an app to drive steps 3–5. When it is built without workarounds,
+Sherwood's API is ready for crates.io (thombruce/thombruce.com#28). A sibling
+directory in the workspace (e.g. `guestbook/`), run locally first; a Fly
+volume holds its SQLite file once it's worth deploying.
+
+The data model is three tables (users, SSH keys, entries), and it exercises
+every feature the roadmap aims at:
+
+| Feature | In the guestbook |
+|---|---|
+| Content tree | About and help pages, as on any Sherwood site |
+| Database | Entries and users in SQLite via `sqlx`, migrations embedded |
+| Forms | "Sign the book", with validation and CSRF protection |
+| Sessions and auth | Signing needs an account; you can delete your own entries |
+| Dynamic page on both frontends | The entry list on the web and over SSH |
+| SSH key as identity | Add a public key on the web; `ssh` then greets you by name and lets you sign from the terminal |
+
+### Stages
+
+Each stage raises one engine question at a time.
+
+1. **Read-only entries** on an HTTP page, seeded by a migration. The site
+   wires `sqlx` itself and captures the pool in a route closure. Tests step 1
+   in real use.
+2. **Anonymous signing** through a web form: forms, validation, CSRF.
+3. **Accounts**: `tower-sessions` and `axum-login`; signing requires login.
+4. **Entries over SSH.** Forces step 5, dynamic pages in the TUI.
+5. **SSH keys as identity**, then signing from the TUI. Forces the engine's
+   SSH auth hook. TUI text input is the hardest part; a read-only greeting by
+   name can come first.
+
+Stages 1–3 should need no engine change; if they do, steps 1 and 2 missed
+something. Stages 4–5 are where the engine grows.
