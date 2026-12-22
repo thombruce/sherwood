@@ -85,14 +85,17 @@ pub struct Entry {
 pub struct NavLink {
     pub label: String,
     pub path: String,
-    pub target: Target,
+    // What it opens over SSH; None for a registered route, which has no
+    // terminal screen yet (ROADMAP.md step 5).
+    pub target: Option<Target>,
 }
 
 // All content, loaded once at startup and shared by both frontends.
 pub struct Content {
     pub docs: Vec<Doc>,
     pub listings: Vec<Listing>,
-    // Docs and listings with a `nav` key, sorted by `order`.
+    // Docs and listings with a `nav` key, and routes given one by
+    // `Site::nav`, sorted by `order`.
     pub nav: Vec<NavLink>,
     // The doc at `/`, if any.
     pub home: Option<usize>,
@@ -106,6 +109,9 @@ pub struct Registry {
     // Paths of routes registered in code. They take precedence: content at
     // one of them is skipped with a warning.
     pub routes: Vec<&'static str>,
+    // Nav entries for registered routes: (path, label, order). Each path must
+    // be in `routes`.
+    pub nav: Vec<(&'static str, &'static str, i32)>,
     // Template names a doc's `layout`/`default_layout` may select.
     pub doc_layouts: Vec<&'static str>,
     // Template names a listing's `layout`/`default_index_layout` may select.
@@ -162,6 +168,21 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
         ..Loader::default()
     };
     loader.walk(root, "", None, &Schema::default())?;
+    for &(path, label, order) in &loader.registry.nav {
+        if !registered.contains(path) {
+            return Err(format!(
+                "nav entry {label}: {path} is not a registered route"
+            ));
+        }
+        loader.nav.push((
+            order,
+            NavLink {
+                label: label.to_owned(),
+                path: path.to_owned(),
+                target: None,
+            },
+        ));
+    }
     let Loader {
         docs,
         listings,
@@ -446,7 +467,7 @@ impl Loader {
             NavLink {
                 label: label.clone(),
                 path: path.to_owned(),
-                target,
+                target: Some(target),
             },
         ));
         Ok(())
@@ -903,7 +924,7 @@ mod tests {
             "nav sorted by order"
         );
         assert!(matches!(
-            c.nav.get(1).map(|n| n.target),
+            c.nav.get(1).and_then(|n| n.target),
             Some(Target::Listing(_))
         ));
         Ok(())
@@ -1276,6 +1297,48 @@ mod tests {
             ],
         );
         assert!(load(&CLASH, Registry::default()).is_err());
+    }
+
+    #[test]
+    fn route_nav_interleaves_with_content_nav() -> Result<(), String> {
+        static TREE: Dir = Dir::new(
+            "",
+            &[
+                DirEntry::File(File::new("index.md", b"---\nnav: Home\norder: 1\n---\n")),
+                DirEntry::File(File::new("about.md", b"---\nnav: About\norder: 3\n---\n")),
+            ],
+        );
+        let c = load(
+            &TREE,
+            Registry {
+                routes: vec!["/book"],
+                nav: vec![("/book", "Book", 2)],
+                ..Registry::default()
+            },
+        )?;
+        let nav: Vec<(&str, &str, bool)> = c
+            .nav
+            .iter()
+            .map(|n| (n.label.as_str(), n.path.as_str(), n.target.is_some()))
+            .collect();
+        assert_eq!(
+            nav,
+            [
+                ("Home", "/", true),
+                ("Book", "/book", false),
+                ("About", "/about", true)
+            ]
+        );
+
+        let unregistered = Registry {
+            nav: vec![("/nope", "Nope", 0)],
+            ..Registry::default()
+        };
+        assert_eq!(
+            load(&TREE, unregistered).err().as_deref(),
+            Some("nav entry Nope: /nope is not a registered route")
+        );
+        Ok(())
     }
 
     #[test]

@@ -428,7 +428,7 @@ impl Conn {
         let idx = nav_keys(&self.content.nav)
             .iter()
             .position(|k| *k == Some(key))?;
-        self.content.nav.get(idx).map(|n| n.target)
+        self.content.nav.get(idx).and_then(|n| n.target)
     }
 }
 
@@ -541,10 +541,19 @@ fn assign_keys(labels: &[&str]) -> Vec<Option<char>> {
         .collect()
 }
 
-// Nav keys, aligned with the content's nav entries.
+// Nav keys, aligned with the content's nav entries. A registered route has no
+// terminal screen (ROADMAP.md step 5), so it gets no key and stays out of the
+// footer.
 fn nav_keys(nav: &[NavLink]) -> Vec<Option<char>> {
-    let labels: Vec<&str> = nav.iter().map(|n| n.label.as_str()).collect();
-    assign_keys(&labels)
+    let labels: Vec<&str> = nav
+        .iter()
+        .filter(|n| n.target.is_some())
+        .map(|n| n.label.as_str())
+        .collect();
+    let mut keys = assign_keys(&labels).into_iter();
+    nav.iter()
+        .map(|n| n.target.and_then(|_| keys.next().flatten()))
+        .collect()
 }
 
 // Root-doc footer: each nav key + label, then scroll/quit.
@@ -674,7 +683,7 @@ mod tests {
             .map(|(i, l)| NavLink {
                 label: (*l).to_owned(),
                 path: format!("/{}", l.to_ascii_lowercase()),
-                target: Target::Doc(i),
+                target: Some(Target::Doc(i)),
             })
             .collect()
     }
@@ -717,7 +726,7 @@ mod tests {
         }
         let mut links = nav(&["Home", "About", "Blog"]);
         if let Some(b) = links.get_mut(2) {
-            b.target = Target::Listing(0);
+            b.target = Some(Target::Listing(0));
         }
         Content {
             docs,
@@ -751,6 +760,21 @@ mod tests {
         assert_eq!(
             nav_keys(&nav(&["Colophon", "Contact", "Code"])),
             vec![Some('c'), Some('o'), Some('d')]
+        );
+    }
+
+    #[test]
+    fn route_nav_entries_get_no_key() {
+        // Book is a registered route: no SSH screen, so no key, and Blog
+        // still gets 'b' rather than falling through.
+        let mut links = nav(&["Home", "Book", "Blog"]);
+        if let Some(book) = links.get_mut(1) {
+            book.target = None;
+        }
+        assert_eq!(nav_keys(&links), vec![Some('h'), None, Some('b')]);
+        assert_eq!(
+            nav_footer(&links),
+            "[h] home  [b] blog  [space] scroll  [q] quit"
         );
     }
 
