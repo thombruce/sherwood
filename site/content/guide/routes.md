@@ -25,6 +25,14 @@ Site::new(&CONTENT).route("/hello", hello)
 
 `page` wraps a body in the same frame as every other page: head, stylesheet, and nav. Add `axum` and `maud` to your dependencies to write routes.
 
+To list a route in the nav, give it a label and an `order`; it sorts among content's `nav`/`order` entries:
+
+```rust
+Site::new(&CONTENT).route("/hello", hello).nav("/hello", "Hello", 2)
+```
+
+The path must be a registered route with no other nav entry, or the site fails to load. Routes don't render over SSH yet, so their nav entries appear on the web only.
+
 A route can be a closure, so it can use state built in your `main`: a database pool, a client, config. Clone it into each handler:
 
 ```rust

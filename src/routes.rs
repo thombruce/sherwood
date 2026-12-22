@@ -33,11 +33,16 @@ const STYLESHEET: &str = "/style.css";
 // (which win — content at one of them is skipped with a warning) and the
 // layout names content may select. `routes` is the single source for both
 // this and `app`, so content can never claim a path the router also registers.
-pub fn registry(routes: &[(&'static str, Factory)], layouts: &Layouts) -> Registry {
+pub fn registry(
+    routes: &[(&'static str, Factory)],
+    nav: &[(&'static str, &'static str, i32)],
+    layouts: &Layouts,
+) -> Registry {
     Registry {
         routes: std::iter::once(STYLESHEET)
             .chain(routes.iter().map(|(path, _)| *path))
             .collect(),
+        nav: nav.to_vec(),
         doc_layouts: layouts.doc_names(),
         index_layouts: layouts.index_names(),
     }
@@ -135,6 +140,7 @@ mod tests {
     fn test_site() -> Site {
         Site::new(&FIXTURES)
             .route("/count", |_| get(|| async { "registered" }))
+            .nav("/count", "Count", 99)
             .layout(SHOUT)
     }
 
@@ -307,6 +313,17 @@ mod tests {
         let res = app.oneshot(req).await?;
         assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
         assert!(res.headers().get("x-layer").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn route_nav_entry_links_in_every_page() -> TestResult {
+        let req = Request::builder().uri("/about").body(Body::empty())?;
+        let body = body_string(test_app()?.oneshot(req).await?).await?;
+        assert!(
+            body.contains(r#"<a href="/count">Count</a></nav>"#),
+            "{body}"
+        );
         Ok(())
     }
 

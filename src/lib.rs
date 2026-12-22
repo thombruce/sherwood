@@ -119,6 +119,7 @@ impl Config {
 pub struct Site {
     content: &'static Dir<'static>,
     routes: Vec<(&'static str, routes::Factory)>,
+    nav: Vec<(&'static str, &'static str, i32)>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
 }
@@ -129,6 +130,7 @@ impl Site {
         Self {
             content,
             routes: Vec::new(),
+            nav: Vec::new(),
             layers: Vec::new(),
             layouts: Layouts::default(),
         }
@@ -147,7 +149,16 @@ impl Site {
         self
     }
 
-    // Apply a tower layer (sessions, auth, tracing, compression) to every
+    // Add a registered route to the nav under `label`, sorted by `order`
+    // among content's `nav`/`order` entries. HTTP only until routes render
+    // over SSH; `path` must be registered with `route`, or `load` fails.
+    #[must_use]
+    pub fn nav(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
+        self.nav.push((path, label, order));
+        self
+    }
+
+    // Apply a tower layer (sessions, auth, compression) to every
     // HTTP route, content pages included. Later calls wrap earlier ones.
     // HTTP only: SSH and `export` don't pass through it.
     #[must_use]
@@ -185,7 +196,7 @@ impl Site {
     /// Malformed content: bad frontmatter or names, route clashes, unknown
     /// layout names.
     pub fn load(&self) -> Result<Arc<Content>, Error> {
-        let registry = routes::registry(&self.routes, &self.layouts);
+        let registry = routes::registry(&self.routes, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
         Ok(Arc::new(content))
