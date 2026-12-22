@@ -23,7 +23,7 @@ use sherwood::Site;
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), sherwood::Error> {
     Site::new(&CONTENT).serve().await
 }
 ```

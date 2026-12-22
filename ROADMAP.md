@@ -68,14 +68,31 @@ Decided while implementing:
   add `Site::nest(prefix, Router)` instead, reserving the whole prefix so
   content under it is skipped like a registered route.
 
-### 2. Config, errors, observability
+### 2. Config, errors, observability ✅
 
-- A `Config` struct gathering ports, SSH host key and anything a site adds
-  (`DATABASE_URL`, secrets), read from the environment
-  (thombruce/thombruce.com#10).
-- A real error type (`thiserror`) replacing `String`.
-- `tracing` + `tracing-subscriber`; `tower-http`'s `TraceLayer` and
-  `CompressionLayer`.
+- A private `Config` read once at startup holds every env var the engine
+  reads (`PORT`, `SSH_PORT`, `SSH_HOST_KEY`); the SSH frontend no longer reads
+  the environment (thombruce/thombruce.com#10).
+- `sherwood::Error` (`Content`, `Unexportable`, `Io`) replaces `String` and
+  `Box<dyn Error>` in the public API.
+- `tracing`: `serve`/`export` install a default stderr subscriber
+  (`$RUST_LOG`, default `info`, colour only on a terminal) via `try_init`, so
+  a site's own subscriber wins. `TraceLayer` logs every HTTP request at info,
+  outermost so redirects are logged too.
+
+Decided while implementing:
+
+- **`Config` stays private.** It holds only the engine's own knobs. A site's
+  settings (`DATABASE_URL`, secrets) are the site's: read in `main`, captured
+  in route closures (step 1). Make it public, with a `Site::config` override,
+  when a site needs to set ports in code (e.g. tests binding port 0).
+- **Hand-written `Error`, no `thiserror`.** Three variants are a short
+  `Display` impl; a proc-macro dependency isn't worth it. Content errors stay
+  a message string: callers report them, they don't match on them.
+- **Request logging on by default, compression not.** Logs are the engine's
+  concern (it owns the subscriber); `RUST_LOG=info,tower_http=warn` silences them.
+  Compression is one `Site::layer(CompressionLayer::new())` for a site that
+  wants it.
 
 ### 3. Database
 

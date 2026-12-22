@@ -19,6 +19,8 @@
 //! `/style.css`.
 
 use std::convert::Infallible;
+use std::fmt;
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -31,6 +33,8 @@ use include_dir::Dir;
 use layouts::Layouts;
 use tokio::signal;
 use tower::{Layer, Service};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 mod assets;
 pub mod content;
@@ -46,6 +50,70 @@ pub use view::page;
 // Layouts build terminal text from ratatui types; re-exported so a site uses
 // the engine's exact (pinned) version.
 pub use ratatui;
+
+/// What can go wrong loading, serving or exporting a site.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// Malformed content: bad frontmatter or names, route clashes, unknown
+    /// layout names, a path registered twice.
+    Content(String),
+    /// [`Site::export`] on a site with registered routes, which need a server.
+    Unexportable(Vec<&'static str>),
+    /// Binding a listener, serving, or writing exported files. The I/O error
+    /// is the [`source`](std::error::Error::source).
+    Io(std::io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Content(msg) => f.write_str(msg),
+            Self::Unexportable(paths) => {
+                write!(f, "can't export registered routes: {}", paths.join(", "))
+            }
+            Self::Io(_) => f.write_str("I/O error"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Content(_) | Self::Unexportable(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+// Every environment variable the engine reads, parsed once at startup
+// (thombruce/thombruce.com#10). `$RUST_LOG` is read by the log filter. A site
+// reads its own (`DATABASE_URL`, …) in `main` and captures them in routes.
+struct Config {
+    // $PORT, default 3000. Render (and most PaaS) inject it.
+    http_port: u16,
+    // $SSH_PORT, default 2222: a high port, since privileged ports need root;
+    // the host maps :22 to it.
+    ssh_port: u16,
+    // $SSH_HOST_KEY, an OpenSSH-format private key; unset means ephemeral.
+    ssh_host_key: Option<String>,
+}
+
+impl Config {
+    fn from_env() -> Self {
+        Self {
+            http_port: env_port("PORT", 3000),
+            ssh_port: env_port("SSH_PORT", 2222),
+            ssh_host_key: std::env::var("SSH_HOST_KEY").ok(),
+        }
+    }
+}
 
 // A site: its content tree, and the routes and layouts it registers in code.
 pub struct Site {
@@ -116,9 +184,9 @@ impl Site {
     /// # Errors
     /// Malformed content: bad frontmatter or names, route clashes, unknown
     /// layout names.
-    pub fn load(&self) -> Result<Arc<Content>, String> {
+    pub fn load(&self) -> Result<Arc<Content>, Error> {
         let registry = routes::registry(&self.routes, &self.layouts);
-        let mut content = content::load(self.content, registry)?;
+        let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
         Ok(Arc::new(content))
     }
@@ -129,31 +197,34 @@ impl Site {
     }
 
     /// Load content, then serve HTTP on `$PORT` (default 3000) and SSH on
-    /// `$SSH_PORT` (default 2222) until SIGTERM/Ctrl+C.
+    /// `$SSH_PORT` (default 2222) until SIGTERM/Ctrl+C. Logs to stderr,
+    /// filtered by `$RUST_LOG` (default `info`), unless the site installed
+    /// its own `tracing` subscriber first.
     ///
     /// # Errors
     /// Malformed content (see [`Site::load`]), or the HTTP listener failing.
-    pub async fn serve(self) -> Result<(), Box<dyn std::error::Error>> {
-        let content = self.load().map_err(std::io::Error::other)?;
+    pub async fn serve(self) -> Result<(), Error> {
+        init_tracing();
+        let config = Config::from_env();
+        let content = self.load()?;
         let app = self.router(&content);
 
-        // Render (and most PaaS) inject the HTTP port via $PORT; fall back for local dev.
-        // SSH binds a high port locally (privileged ports need root); a host maps :22 to it.
-        let http_addr = SocketAddr::from(([0, 0, 0, 0], env_port("PORT", 3000)));
-        let ssh_addr = format!("0.0.0.0:{}", env_port("SSH_PORT", 2222));
+        let http_addr = SocketAddr::from(([0, 0, 0, 0], config.http_port));
+        let ssh_addr = SocketAddr::from(([0, 0, 0, 0], config.ssh_port));
 
         // SSH frontend runs in the background; when the HTTP server returns on
         // shutdown, the process exits and this task is dropped.
         // ponytail: no graceful shutdown for SSH connections yet — add if abrupt
         // disconnects on redeploy become a problem.
         tokio::spawn(async move {
-            if let Err(err) = ssh::serve(ssh_addr, content).await {
-                eprintln!("ssh server error: {err}");
+            if let Err(err) = ssh::serve(ssh_addr, config.ssh_host_key.as_deref(), content).await {
+                tracing::error!("ssh server error: {err}");
             }
         });
 
         // run our app with hyper, listening on all interfaces (required in a container)
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
+        tracing::info!("http listening on {http_addr}");
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
             .await?;
@@ -169,10 +240,11 @@ impl Site {
     /// Malformed content (see [`Site::load`]), a registered route (it needs a
     /// server, and a static copy would leave its nav link dead), or a failed
     /// write.
-    pub fn export(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn export(&self, dir: &Path) -> Result<(), Error> {
+        init_tracing();
         if !self.routes.is_empty() {
-            let paths: Vec<_> = self.routes.iter().map(|(path, _)| *path).collect();
-            return Err(format!("can't export registered routes: {}", paths.join(", ")).into());
+            let paths = self.routes.iter().map(|(path, _)| *path).collect();
+            return Err(Error::Unexportable(paths));
         }
         let content = self.load()?;
         let pages = content
@@ -194,6 +266,21 @@ impl Site {
         std::fs::write(dir.join("404.html"), view::not_found(&content))?;
         Ok(())
     }
+}
+
+// A default log subscriber to stderr: `$RUST_LOG`, else `info`; colour only on
+// a terminal, so hosted logs stay plain. `try_init` leaves a subscriber the
+// site installed itself in place, and also routes `log` records (russh's) in.
+fn init_tracing() {
+    // Lossy: an empty $RUST_LOG means `info`, invalid directives are skipped.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .try_init();
 }
 
 fn env_port(var: &str, default: u16) -> u16 {
@@ -272,12 +359,26 @@ mod tests {
     }
 
     #[test]
+    fn io_error_reports_its_cause_once() {
+        use std::error::Error as _;
+        let err = Error::from(std::io::Error::other("disk full"));
+        assert_eq!(err.to_string(), "I/O error");
+        assert_eq!(
+            err.source().map(ToString::to_string).as_deref(),
+            Some("disk full")
+        );
+    }
+
+    #[test]
     fn export_refuses_registered_routes() {
         let site = Site::new(&FIXTURES)
             .route("/count", |_| axum::routing::get(|| async { "" }))
             .layout(SHOUT);
         let dir = std::env::temp_dir().join("sherwood-export-refused");
-        assert!(site.export(&dir).is_err());
+        assert!(matches!(
+            site.export(&dir),
+            Err(Error::Unexportable(paths)) if paths == ["/count"]
+        ));
         assert!(!dir.exists());
     }
 }

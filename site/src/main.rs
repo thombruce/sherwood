@@ -14,7 +14,8 @@ static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let site = Site::new(&CONTENT);
     match std::env::args().nth(1) {
-        Some(dir) => site.export(Path::new(&dir)),
-        None => site.serve().await,
+        Some(dir) => site.export(Path::new(&dir))?,
+        None => site.serve().await?,
     }
+    Ok(())
 }

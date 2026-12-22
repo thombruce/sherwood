@@ -12,6 +12,8 @@ Set `$SSH_HOST_KEY` to an OpenSSH-format private key in production so the host f
 
 Requests to `www.` are redirected to the apex domain.
 
+Logs go to stderr, filtered by `$RUST_LOG` (default `info`): startup, one line per HTTP request, and warnings. `RUST_LOG=info,tower_http=warn` drops the request lines. Install your own `tracing` subscriber before calling `serve` or `export` to replace the default.
+
 ## As static files
 
 A site with no [dynamic routes](/guide/routes) can be exported instead:

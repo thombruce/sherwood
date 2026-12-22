@@ -39,8 +39,10 @@ A site with registered routes needs a server; it can't be [exported](/guide/depl
 
 ## Middleware
 
-`Site::layer` applies a tower layer (sessions, auth, tracing, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.
+`Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.
+
+Requests are already logged. Compression, for example:
 
 ```rust
-Site::new(&CONTENT).layer(tower_http::trace::TraceLayer::new_for_http())
+Site::new(&CONTENT).layer(tower_http::compression::CompressionLayer::new())
 ```
