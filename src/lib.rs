@@ -18,14 +18,19 @@
 //! `index.md` frontmatter. The engine serves the drizzle-css stylesheet at
 //! `/style.css`.
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::Request;
+use axum::response::IntoResponse;
+use axum::routing::{MethodRouter, Route};
 use include_dir::Dir;
 use layouts::Layouts;
 use tokio::signal;
+use tower::{Layer, Service};
 
 mod assets;
 pub mod content;
@@ -37,7 +42,6 @@ mod view;
 
 pub use content::Content;
 pub use layouts::{DocLayout, IndexLayout};
-pub use routes::Factory;
 pub use view::page;
 // Layouts build terminal text from ratatui types; re-exported so a site uses
 // the engine's exact (pinned) version.
@@ -46,7 +50,8 @@ pub use ratatui;
 // A site: its content tree, and the routes and layouts it registers in code.
 pub struct Site {
     content: &'static Dir<'static>,
-    routes: Vec<(&'static str, Factory)>,
+    routes: Vec<(&'static str, routes::Factory)>,
+    layers: Vec<routes::Wrap>,
     layouts: Layouts,
 }
 
@@ -56,15 +61,38 @@ impl Site {
         Self {
             content,
             routes: Vec::new(),
+            layers: Vec::new(),
             layouts: Layouts::default(),
         }
     }
 
     // Register a dynamic route. Registered routes win: content at the same
-    // path is skipped with a warning.
+    // path is skipped with a warning. The factory may be a closure capturing
+    // the site's own state; clone it into each handler.
     #[must_use]
-    pub fn route(mut self, path: &'static str, factory: Factory) -> Self {
-        self.routes.push((path, factory));
+    pub fn route(
+        mut self,
+        path: &'static str,
+        factory: impl Fn(Arc<Content>) -> MethodRouter + Send + Sync + 'static,
+    ) -> Self {
+        self.routes.push((path, Box::new(factory)));
+        self
+    }
+
+    // Apply a tower layer (sessions, auth, tracing, compression) to every
+    // HTTP route, content pages included. Later calls wrap earlier ones.
+    // HTTP only: SSH and `export` don't pass through it.
+    #[must_use]
+    pub fn layer<L>(mut self, layer: L) -> Self
+    where
+        L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse + 'static,
+        <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
+        <L::Service as Service<Request>>::Future: Send + 'static,
+    {
+        self.layers
+            .push(Box::new(move |router| router.layer(layer.clone())));
         self
     }
 
@@ -97,7 +125,7 @@ impl Site {
 
     // The HTTP router for loaded content.
     pub fn router(&self, content: &Arc<Content>) -> Router {
-        routes::app(content, &self.routes)
+        routes::app(content, &self.routes, &self.layers)
     }
 
     /// Load content, then serve HTTP on `$PORT` (default 3000) and SSH on

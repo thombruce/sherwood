@@ -21,9 +21,9 @@ Tests live in `#[cfg(test)]` modules beside the code. Content-walk tests build i
 
 ## Architecture
 
-- `lib.rs` — the public API: `Site::new(&CONTENT).route(path, factory).layout(..).index_layout(..)` then `.serve()` (HTTP on `$PORT`, SSH on `$SSH_PORT`, graceful shutdown on SIGTERM/SIGINT), `.export(dir)` (static files; refuses registered routes), or `.load()` + `.router()` for tests. Re-exports `Content`, `Factory`, `DocLayout`/`IndexLayout`, `page`, `ratatui`.
+- `lib.rs` — the public API: `Site::new(&CONTENT).route(path, factory).layer(..).layout(..).index_layout(..)` (factories are closures, so they can capture site state; layers wrap every HTTP route) then `.serve()` (HTTP on `$PORT`, SSH on `$SSH_PORT`, graceful shutdown on SIGTERM/SIGINT), `.export(dir)` (static files; refuses registered routes), or `.load()` + `.router()` for tests. Re-exports `Content`, `DocLayout`/`IndexLayout`, `page`, `ratatui`.
 - `content.rs` — `load(&Dir, Registry)` walks the tree into `Content { docs, listings, nav, home, layouts }`: files are docs, directories listings; frontmatter, per-directory schema (`required`/`sort`/`strict`, inherited per key, root = site-wide), layout resolution (`layout`, else nearest `default_layout`/`default_index_layout`), validated against the `Registry` (registered route paths win over content; layout names). Fails loudly on malformed content.
-- `routes.rs` — `app()` builds the router: a pre-rendered route per doc and listing, `/style.css`, the site's registered routes, 404 fallback, `www_redirect` middleware.
+- `routes.rs` — `app()` builds the router: a pre-rendered route per doc and listing, `/style.css`, the site's registered routes, 404 fallback, site layers, `www_redirect` middleware (outermost).
 - `view.rs` — `page()` (the shared HTML frame, title suffixed by the root `site` key), `doc_page`/`listing_page`/`not_found`.
 - `layouts/` — `Layouts` (runtime set: built-in `post` plus the site's), `DocLayout`/`IndexLayout`, the dispatchers with built-in fallbacks (`default.rs`), and public helpers for writing layouts.
 - `markdown.rs` — Markdown → HTML / plain text (pulldown-cmark).

@@ -41,22 +41,30 @@ Tracked alongside thombruce/thombruce.com#28 (the road to crates.io).
 
 ## Plan
 
-### 1. Extension points: state and middleware
+### 1. Extension points: state and middleware ✅
 
 The prerequisite for everything else; with it, a site can add a database and
 auth with no further engine change.
 
-- Let route factories capture state: accept closures (boxed `FnOnce`) instead
-  of `fn` pointers, or make `Site` generic over a site state handed to
-  handlers.
-- `Site::merge(Router)`: mount a site's own axum router.
-- `Site::layer(L)`: apply a tower layer to the whole app.
+- `Site::route` takes closures (`Fn(Arc<Content>) -> MethodRouter`), so a
+  route captures state built in the site's `main`. Function items still work,
+  so existing sites need no change.
+- `Site::layer(L)` applies a tower layer to the whole HTTP app, content pages
+  and 404 included. `www_redirect` stays outermost.
 - Registered paths still take precedence over content, and still clash-check.
 
-Open question for this step: closures vs. generic state. Closures are the
-smaller change and keep `Site` non-generic; generic state is more idiomatic
-axum (`State<S>` extractors). Decide when implementing, against thombruce.com's
-handlers.
+Decided while implementing:
+
+- **Closures over generic state.** Generic `Site<S>` with `State<S>` extractors
+  is more idiomatic axum but changes `Site`'s type and every handler
+  signature. Closures are the smaller change and keep `Site` non-generic.
+  Revisit if sites end up cloning the same handful of values into every route.
+- **No `Site::merge(Router)` yet.** axum's `Router` doesn't expose its paths,
+  so a merged router can't be checked against content, and axum *panics* on
+  overlapping routes: a content file could stop the server booting. Closure
+  routes cover what merge would. If a site needs to mount a ready-made router,
+  add `Site::nest(prefix, Router)` instead, reserving the whole prefix so
+  content under it is skipped like a registered route.
 
 ### 2. Config, errors, observability
 

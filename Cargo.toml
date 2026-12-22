@@ -38,6 +38,8 @@ ratatui = { version = "=0.30.2", features = [
 ] }
 russh = "0.62.5"
 tokio = { version = "1.53.1", features = ["full"] }
+# Layer/Service traits for `Site::layer`'s bounds (axum's own dependency).
+tower = { version = "0.5.3", default-features = false }
 
 [lints.clippy]
 # UM, ACTUALLY
