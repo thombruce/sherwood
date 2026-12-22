@@ -7,12 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.4] - 2026-12-22
+
+Registered routes can join the nav, found building the guestbook (ROADMAP.md,
+"The second site").
+
 ### Added
 
 - `Site::nav(path, label, order)` adds a registered route to the nav, sorted
   by `order` among content's `nav` entries. The path must be registered, and
-  given at most one entry, or `load` fails. Web only: routes have no SSH screen yet, so the TUI gives
-  them no nav key.
+  given at most one entry, or `load` fails. Web only: routes have no SSH
+  screen yet, so the TUI gives them no nav key.
 
 ### Changed
 
