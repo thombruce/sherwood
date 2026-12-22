@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.5] - 2026-12-22
+
+The stylesheet can no longer be served stale after a deploy, ahead of the
+drizzle-css 0.1.8 form fixes.
+
 ### Fixed
 
 - The stylesheet could be served stale for up to an hour after a deploy that
