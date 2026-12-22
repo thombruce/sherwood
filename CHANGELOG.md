@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.3] - 2026-12-22
+
+The extension points and plumbing a site needs before it can become an app:
+route closures that capture state, tower layers, a public error type, and
+logging. See ROADMAP.md (steps 1 and 2).
+
 ### Added
 
 - `sherwood::Error`, returned by `Site::load`, `serve` and `export`: `Content`
