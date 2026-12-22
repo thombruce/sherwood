@@ -46,8 +46,11 @@ pub async fn serve(
         ..Config::default()
     });
 
+    // Bind first so "listening" is only logged once it's true.
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("ssh listening on {addr}");
     let mut server = AppServer { content };
-    server.run_on_address(config, addr).await
+    server.run_on_socket(config, &listener).await
 }
 
 // The SSH host key from $SSH_HOST_KEY (an OpenSSH-format private key) so the

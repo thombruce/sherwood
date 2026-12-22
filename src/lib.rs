@@ -34,6 +34,7 @@ use layouts::Layouts;
 use tokio::signal;
 use tower::{Layer, Service};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 mod assets;
 pub mod content;
@@ -59,7 +60,8 @@ pub enum Error {
     Content(String),
     /// [`Site::export`] on a site with registered routes, which need a server.
     Unexportable(Vec<&'static str>),
-    /// Binding a listener, serving, or writing exported files.
+    /// Binding a listener, serving, or writing exported files. The I/O error
+    /// is the [`source`](std::error::Error::source).
     Io(std::io::Error),
 }
 
@@ -70,7 +72,7 @@ impl fmt::Display for Error {
             Self::Unexportable(paths) => {
                 write!(f, "can't export registered routes: {}", paths.join(", "))
             }
-            Self::Io(err) => err.fmt(f),
+            Self::Io(_) => f.write_str("I/O error"),
         }
     }
 }
@@ -222,7 +224,7 @@ impl Site {
 
         // run our app with hyper, listening on all interfaces (required in a container)
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
-        tracing::info!("http listening on {http_addr}, ssh on {ssh_addr}");
+        tracing::info!("http listening on {http_addr}");
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
             .await?;
@@ -268,9 +270,12 @@ impl Site {
 
 // A default log subscriber to stderr: `$RUST_LOG`, else `info`; colour only on
 // a terminal, so hosted logs stay plain. `try_init` leaves a subscriber the
-// site installed itself in place.
+// site installed itself in place, and also routes `log` records (russh's) in.
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Lossy: an empty $RUST_LOG means `info`, invalid directives are skipped.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -351,6 +356,17 @@ mod tests {
         assert!(dir.join("404.html").is_file());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn io_error_reports_its_cause_once() {
+        use std::error::Error as _;
+        let err = Error::from(std::io::Error::other("disk full"));
+        assert_eq!(err.to_string(), "I/O error");
+        assert_eq!(
+            err.source().map(ToString::to_string).as_deref(),
+            Some("disk full")
+        );
     }
 
     #[test]

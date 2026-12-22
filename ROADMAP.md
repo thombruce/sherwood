@@ -90,7 +90,7 @@ Decided while implementing:
   `Display` impl; a proc-macro dependency isn't worth it. Content errors stay
   a message string: callers report them, they don't match on them.
 - **Request logging on by default, compression not.** Logs are the engine's
-  concern (it owns the subscriber); `RUST_LOG=tower_http=warn` silences them.
+  concern (it owns the subscriber); `RUST_LOG=info,tower_http=warn` silences them.
   Compression is one `Site::layer(CompressionLayer::new())` for a site that
   wants it.
 

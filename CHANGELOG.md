@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Logging via `tracing`: `serve` and `export` install a default stderr
   subscriber (`$RUST_LOG`, default `info`) unless the site set its own. Each
   HTTP request is logged at info; content shadowed by a route and a missing
-  `$SSH_HOST_KEY` are warnings.
+  `$SSH_HOST_KEY` are warnings. russh's `log` records are routed in too.
 - `Site::layer` applies a tower layer to every HTTP route, content pages and
   the 404 included. HTTP only: SSH and `export` don't pass through it.
 
@@ -23,7 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Site::route` takes any `Fn(Arc<Content>) -> MethodRouter + Send + Sync`, so
   a route can capture state built in the site's `main`. Function items still
   work unchanged.
-
 - **Breaking:** `Site::load` returns `Result<_, sherwood::Error>` instead of
   `Result<_, String>`; `serve` and `export` return `sherwood::Error` instead of
   `Box<dyn Error>`. A `main` returning `Box<dyn Error>` needs `?; Ok(())`.

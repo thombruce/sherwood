@@ -30,7 +30,7 @@ async fn main() -> Result<(), sherwood::Error> {
 }
 ```
 
-HTTP listens on `$PORT` (default 3000), SSH on `$SSH_PORT` (default 2222). Set `$SSH_HOST_KEY` to an OpenSSH-format private key in production so the host fingerprint stays stable; without it, an ephemeral key is generated on each start. Logs go to stderr, filtered by `$RUST_LOG` (default `info`): startup, one line per HTTP request, and warnings. Install your own `tracing` subscriber before calling `serve` to replace the default.
+HTTP listens on `$PORT` (default 3000), SSH on `$SSH_PORT` (default 2222). Set `$SSH_HOST_KEY` to an OpenSSH-format private key in production so the host fingerprint stays stable; without it, an ephemeral key is generated on each start. Logs go to stderr, filtered by `$RUST_LOG` (default `info`): startup, one line per HTTP request, and warnings. `RUST_LOG=info,tower_http=warn` drops the request lines. Install your own `tracing` subscriber before calling `serve` or `export` to replace the default.
 
 ## Content
 
