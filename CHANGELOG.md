@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.11] - 2026-12-26
+
 ### Added
 
 - `Site::frame(f)`: a per-request part of every page's nav, after the
