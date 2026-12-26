@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.8] - 2026-12-26
+
+SSH visitors can be recognised by their key (`Site::ssh_identity`).
+
 ### Added
 
 - `Site::ssh_identity(f)`: recognise SSH visitors by key. `f` maps the public
