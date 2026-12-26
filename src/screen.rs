@@ -40,8 +40,83 @@ where
     })
 }
 
-// Longest a screen may take to load before the session shows an error, so a
-// hung query can't freeze a terminal.
+/// Something a visitor can do from a route's terminal screen: a key in its
+/// footer that opens a one-line prompt; Enter sends what was typed to the
+/// site (`Site::action`).
+#[derive(Clone, Copy, Debug)]
+pub struct Action {
+    pub(crate) key: char,
+    pub(crate) label: &'static str,
+    pub(crate) prompt: &'static str,
+    pub(crate) signed_in: bool,
+}
+
+impl Action {
+    /// `key` opens it (shown in the footer as `[key] label`); `prompt` labels
+    /// the input line.
+    #[must_use]
+    pub const fn new(key: char, label: &'static str, prompt: &'static str) -> Self {
+        Self {
+            key,
+            label,
+            prompt,
+            signed_in: false,
+        }
+    }
+
+    /// Offer it only to visitors recognised by their SSH key
+    /// (`Site::ssh_identity`).
+    #[must_use]
+    pub const fn signed_in(mut self) -> Self {
+        self.signed_in = true;
+        self
+    }
+}
+
+/// What an action did with the visitor's input.
+#[derive(Debug)]
+pub enum Outcome {
+    /// It worked: the prompt closes and the screen reloads.
+    Done,
+    /// The input was refused, with this message; the prompt stays open with
+    /// what was typed, so the visitor can fix it.
+    Rejected(String),
+}
+
+type Acted = Result<Outcome, String>;
+
+// A registered action: an async function from the context and the typed text
+// to an outcome, the site's error already turned into a message.
+pub type ActionFn =
+    Arc<dyn Fn(ScreenContext, String) -> Pin<Box<dyn Future<Output = Acted> + Send>> + Send + Sync>;
+
+// Box a site's action function.
+pub fn boxed_action<F, Fut, E>(action: F) -> ActionFn
+where
+    F: Fn(ScreenContext, String) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Outcome, E>> + Send + 'static,
+    E: Display,
+{
+    Arc::new(move |ctx, input| {
+        let acting = action(ctx, input);
+        Box::pin(async move { acting.await.map_err(|err| err.to_string()) })
+    })
+}
+
+// Run an action. An error or a timeout is logged, and the visitor is asked to
+// try again, keeping what they typed.
+pub async fn act(action: &ActionFn, path: &str, ctx: ScreenContext, input: String) -> Outcome {
+    let failure = match tokio::time::timeout(TIMEOUT, action(ctx, input)).await {
+        Ok(Ok(outcome)) => return outcome,
+        Ok(Err(err)) => err,
+        Err(_) => format!("timed out after {}s", TIMEOUT.as_secs()),
+    };
+    tracing::error!("action on {path}: {failure}");
+    Outcome::Rejected("That didn't work just now. Try again in a moment.".to_owned())
+}
+
+// Longest a screen may take to load, or an action to run, before the session
+// shows an error, so a hung query can't freeze a terminal.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 // Run a screen. On an error or a timeout, log it and show a message instead.

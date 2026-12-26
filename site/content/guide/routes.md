@@ -65,9 +65,10 @@ Over SSH, the route's nav entry then gets a key. Its screen loads when opened, a
 A visitor's SSH key can say who they are. `Site::ssh_identity` takes an async function from the key they proved they hold (`sherwood::SshKey`) to the name your site knows them by, or `None`; screens receive it as `ScreenContext::user`:
 
 ```rust
+let (lookup_pool, screen_pool) = (pool.clone(), pool.clone());
 Site::new(&CONTENT)
-    .ssh_identity(move |key| owner(pool.clone(), key)) // look up key.openssh()
-    .screen("/book", move |ctx| book(pool2.clone(), ctx.user))
+    .ssh_identity(move |key| owner(lookup_pool.clone(), key)) // look up key.openssh()
+    .screen("/book", move |ctx| book(screen_pool.clone(), ctx.user))
 ```
 
 Store keys as `SshKey::parse` gives them (`key.openssh()`: the algorithm and key, without the comment), which is also how the lookup receives them, so a pasted `.pub` line matches. Sherwood stores nothing itself.
@@ -78,6 +79,30 @@ Two things change for visitors once you add it:
 
 - **Scripted access.** Anonymous visitors get in through keyboard-interactive authentication with no prompts. Clients that turn that off, like `ssh -o BatchMode=yes`, are refused unless their key is linked.
 - **What you learn.** A client proves each key it tries, and your lookup sees every one, linked or not. Treat them as you would any personal data: don't store or log keys that aren't linked. Up to 31 keys are tried per connection, which covers a well-stocked SSH agent.
+
+### Acting from the terminal
+
+A screen can offer actions: a key in its footer that opens a one-line prompt. When the visitor presses Enter, your function gets what they typed:
+
+```rust
+use sherwood::{Action, Outcome};
+
+let (screen_pool, sign_pool) = (pool.clone(), pool.clone());
+Site::new(&CONTENT)
+    .screen("/book", move |ctx| book(screen_pool.clone(), ctx.user))
+    .action("/book", Action::new('s', "sign", "Message").signed_in(), move |ctx, input| {
+        let pool = sign_pool.clone();
+        async move {
+            if input.trim().is_empty() {
+                return Ok::<_, sqlx::Error>(Outcome::Rejected("Add a message.".into()));
+            }
+            save(&pool, ctx.user, &input).await?;
+            Ok(Outcome::Done)
+        }
+    })
+```
+
+`Outcome::Done` closes the prompt and reloads the screen. `Outcome::Rejected` shows its message above the prompt and keeps what was typed. While typing, every key is text (even `q`): Enter sends, Esc cancels, Backspace and Ctrl-U edit (there's no moving the cursor), and Ctrl-C or Ctrl-D quits. Input arrives as one line of at most 1000 characters, without control characters or the bidi and separator characters that change how text is laid out, but validate it as you would a web form. `.signed_in()` offers the action only to visitors recognised by their SSH key (`ctx.user` is then always set); it needs `Site::ssh_identity`, or the site fails to load. Errors and timeouts (10 seconds) are logged and the visitor is asked to try again. The action's key can't be one the screen uses (q, r, h, b, space) or another action's, or the site fails to load.
 
 ## Rate limits
 

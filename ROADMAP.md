@@ -206,6 +206,38 @@ before the guestbook (or any site with accounts) is deployed.
    0, an unregistered path or a duplicate fails `load`. The guestbook's
    `/login` and `/signup` are the first users.
 
+### 7. Interactive SSH
+
+Sites will want more from the terminal than read-only pages: forms, richer
+ratatui drawing, and interactions of their own. The motivating example is
+thombruce.com's virtual terminal, a novelty for developers where `ssh
+thombruce.com` could land at a prompt taking carefully chosen commands (`cd
+blog`, `pwd` printing `/blog`, `ls` listing the pages under the current one).
+That's specific to one site, so the engine's job is to let sites build such
+things, not to ship them. Three layers, each built on the one below:
+
+1. **Read-only screens** ✅ (`Site::screen`, step 5). The site returns
+   ratatui `Text`; the engine owns keys, layout and footer.
+2. **Engine-owned input.** The engine edits text and hands the site the
+   result. One-line actions are done (`Site::action`, `Action`, `Outcome`:
+   a footer key opens a prompt; `.signed_in()` hides it from anonymous
+   visitors). Multi-field forms (Tab between fields, multi-line text) would
+   follow on the same pieces, when a site needs them.
+3. **Site-owned interactive screens.** The site receives key events and a
+   ratatui `Frame`, keeps its own state, and runs async work; the engine
+   still owns SSH, sizing and output. A virtual terminal may want the whole
+   SSH session rather than one screen among the nav, so this likely includes
+   a hook replacing the default TUI (`Site::ssh_app`, or similar). Designed
+   against its first real consumer (thombruce.com's terminal), not ahead of
+   it.
+
+The shared groundwork is in place for all three: `input.rs` decodes bytes to
+keys (UTF-8 and escape sequences carried across packets, control characters
+dropped) and `LineInput` edits a line. Both are internal for now and would
+become public with layer 3. Known limit for every layer: russh only sends a
+handler's output when it returns, so an action or load can't show progress
+(step 5).
+
 ## Decisions
 
 | Decision | Choice | Rejected | Why |

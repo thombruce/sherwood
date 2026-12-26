@@ -42,6 +42,7 @@ mod assets;
 mod client_ip;
 pub mod content;
 mod identity;
+mod input;
 pub mod layouts;
 pub mod markdown;
 mod rate_limit;
@@ -54,7 +55,7 @@ pub use client_ip::ClientIp;
 pub use content::Content;
 pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
-pub use screen::ScreenContext;
+pub use screen::{Action, Outcome, ScreenContext};
 pub use view::page;
 // Layouts build terminal text from ratatui types; re-exported so a site uses
 // the engine's exact (pinned) version.
@@ -149,6 +150,8 @@ pub struct Site {
     route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
     // Terminal versions of registered routes, from `screen`.
     screens: Vec<(&'static str, screen::ScreenFn)>,
+    // What visitors can do from screens, from `action`.
+    actions: Vec<(&'static str, Action, screen::ActionFn)>,
     // Who holds an SSH key, from `ssh_identity`.
     identity: Option<identity::IdentityFn>,
     layers: Vec<routes::Wrap>,
@@ -167,6 +170,7 @@ impl Site {
             nav: Vec::new(),
             route_limits: Vec::new(),
             screens: Vec::new(),
+            actions: Vec::new(),
             identity: None,
             layers: Vec::new(),
             layouts: Layouts::default(),
@@ -212,6 +216,27 @@ impl Site {
         E: fmt::Display,
     {
         self.screens.push((path, screen::boxed(screen)));
+        self
+    }
+
+    // Let visitors act from a route's terminal screen: `action`'s key, shown
+    // in the screen's footer, opens a one-line prompt, and Enter sends the
+    // typed text to `act` with the screen's context (including the visitor,
+    // if recognised). `Outcome::Done` closes the prompt and reloads the
+    // screen; `Outcome::Rejected` shows its message and keeps the text. An
+    // error or a 10s timeout is logged and the visitor asked to try again.
+    // Input reaching `act` is one line of at most 1000 characters, with no
+    // control characters. `path` must have a `screen`, and the key must be
+    // free there (not q, r, h, b or space, nor another action's), or `load`
+    // fails. Over SSH only: the web keeps its own forms.
+    #[must_use]
+    pub fn action<F, Fut, E>(mut self, path: &'static str, action: Action, act: F) -> Self
+    where
+        F: Fn(ScreenContext, String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Outcome, E>> + Send + 'static,
+        E: fmt::Display,
+    {
+        self.actions.push((path, action, screen::boxed_action(act)));
         self
     }
 
@@ -286,6 +311,7 @@ impl Site {
     pub fn load(&self) -> Result<Arc<Content>, Error> {
         self.check_route_limits().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
+        self.check_actions().map_err(Error::Content)?;
         let registry = routes::registry(&self.routes, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
@@ -307,6 +333,36 @@ impl Site {
             // later, or the screen kept for a future frontend.
             if !self.nav.iter().any(|(nav, _, _)| nav == path) {
                 tracing::warn!("screen {path} has no nav entry (Site::nav), so SSH can't reach it");
+            }
+        }
+        Ok(())
+    }
+
+    // Each `action` is on a route with a screen, with a key free there.
+    fn check_actions(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for (path, action, _) in &self.actions {
+            if !self.screens.iter().any(|(screen, _)| screen == path) {
+                return Err(format!("action {}: {path} has no screen", action.label));
+            }
+            if matches!(action.key, 'q' | 'Q' | 'r' | 'h' | 'b' | ' ') || action.key.is_control() {
+                return Err(format!(
+                    "action {} on {path}: key {:?} is taken by the screen",
+                    action.label, action.key
+                ));
+            }
+            if !seen.insert((*path, action.key)) {
+                return Err(format!(
+                    "action {} on {path}: key {:?} is taken by another action",
+                    action.label, action.key
+                ));
+            }
+            // Signed-in only, but nobody can sign in: it could never show.
+            if action.signed_in && self.identity.is_none() {
+                return Err(format!(
+                    "action {} on {path} is signed-in only, but the site has no ssh_identity",
+                    action.label
+                ));
             }
         }
         Ok(())
@@ -372,9 +428,15 @@ impl Site {
         // disconnects on redeploy become a problem.
         let screens = Arc::new(self.screens.clone());
         let identity = self.identity.clone();
+        let actions = Arc::new(self.actions.clone());
         tokio::spawn(async move {
             let host_key = config.ssh_host_key.as_deref();
-            if let Err(err) = ssh::serve(ssh_addr, host_key, content, screens, identity).await {
+            let extras = ssh::Extras {
+                screens,
+                actions,
+                identity,
+            };
+            if let Err(err) = ssh::serve(ssh_addr, host_key, content, extras).await {
                 tracing::error!("ssh server error: {err}");
             }
         });
@@ -588,6 +650,63 @@ mod tests {
         assert_eq!(
             err(site().screen("/count", text).screen("/count", text)),
             "route /count is given more than one screen"
+        );
+    }
+
+    #[test]
+    fn actions_need_a_screen_and_a_free_key() {
+        let site = || {
+            Site::new(&FIXTURES)
+                .route("/count", |_| axum::routing::get(|| async { "" }))
+                .layout(SHOUT)
+        };
+        let text = |_: ScreenContext| async { Ok::<_, String>(ratatui::text::Text::from("")) };
+        let act = |_: ScreenContext, _: String| async { Ok::<_, String>(Outcome::Done) };
+        let err = |site: Site| match site.load() {
+            Err(Error::Content(msg)) => msg,
+            other => format!("not a content error: {:?}", other.err()),
+        };
+        let sign = Action::new('s', "sign", "Message");
+        assert!(
+            site()
+                .screen("/count", text)
+                .action("/count", sign, act)
+                .load()
+                .is_ok()
+        );
+        assert_eq!(
+            err(site().action("/count", sign, act)),
+            "action sign: /count has no screen"
+        );
+        assert_eq!(
+            err(site().screen("/count", text).action(
+                "/count",
+                Action::new('r', "redo", "Why"),
+                act
+            )),
+            "action redo on /count: key 'r' is taken by the screen"
+        );
+        assert_eq!(
+            err(site()
+                .screen("/count", text)
+                .action("/count", sign, act)
+                .action("/count", Action::new('s', "say", "What"), act)),
+            "action say on /count: key 's' is taken by another action"
+        );
+        assert_eq!(
+            err(site()
+                .screen("/count", text)
+                .action("/count", sign.signed_in(), act)),
+            "action sign on /count is signed-in only, but the site has no ssh_identity"
+        );
+        let anyone = |_: SshKey| async { Ok::<_, String>(None) };
+        assert!(
+            site()
+                .screen("/count", text)
+                .action("/count", sign.signed_in(), act)
+                .ssh_identity(anyone)
+                .load()
+                .is_ok()
         );
     }
 
