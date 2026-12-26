@@ -122,8 +122,14 @@ implementation of the hook) only if sites end up repeating the same code.
 - Sessions: `tower-sessions` + `tower-sessions-sqlx-store`.
 - Auth: `axum-login`; passwords with `password-auth` (argon2); `oauth2` for
   third-party sign-in if wanted.
-- Forms: axum's `Form` + `serde`, `validator` for field checks, CSRF protection
-  (`axum_csrf` or a same-site cookie token).
+- Forms: axum's `Form` + `serde`; field checks by hand until a site's forms
+  outgrow that (`validator` then).
+- CSRF: the browser's `Sec-Fetch-Site`/`Origin` headers plus a `SameSite=Lax`
+  session cookie, not a token (guestbook stages 2–3, see Findings).
+
+The guestbook built sessions, auth and forms on these crates through
+`Site::layer` with no engine change (stage 3). What remains engine work is
+below and in Findings.
 - **SSH keys as identity.** russh already authenticates by public key. Linking
   a key to an account lets one user be signed in on both frontends. This is
   Sherwood-specific and belongs in the engine.
@@ -207,3 +213,39 @@ Each stage raises one engine question at a time.
 
 Stages 1–3 should need no engine change; if they do, steps 1 and 2 missed
 something. Stages 4–5 are where the engine grows.
+
+Stages 1–3 are done (local only, not deployed). They needed one engine change,
+`Site::nav` (alpha.4), and one Drizzle fix, `:user-invalid`/`aria-invalid`
+form errors (drizzle-css 0.1.8). The stylesheet fingerprint (alpha.5) came
+from verifying that fix.
+
+### Findings
+
+Open, from stages 1–3:
+
+1. **The page frame can't vary per request.** `page()` renders the same nav
+   for every visitor, so "Log in" or "Signed in as ada · Log out" can't sit
+   in it; the guestbook puts them on `/book`. Shapes to consider: `page()`
+   taking an optional per-request fragment, or a site-registered nav hook
+   given the request's extensions (where `axum-login` puts the user). Ties to
+   step 5, since the TUI frame will need the same.
+2. **Route state is repetitive.** The guestbook clones one pool into four
+   route closures, twice each for routes with GET and POST. Step 1 chose
+   closures over generic `Site<S>` state and said to revisit if this
+   happened; it has. Weigh `Site<S>` with axum `State<S>` (handlers take
+   `State(pool)`) against a small helper; decide with stage 4's routes in
+   view.
+3. **Cross-origin protection could be an engine default.** Every site with
+   forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
+   (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,
+   would make sites safe without thinking about it. Wait for a second site
+   with forms before moving it.
+4. **No login rate limiting.** Password guessing isn't throttled. Fine while
+   the guestbook is local; add `tower_governor` (or similar) before deploying
+   it. Not an engine change unless every site with accounts ends up adding
+   the same layer.
+
+Resolved: registered routes couldn't join the nav (`Site::nav`, alpha.4);
+Drizzle flagged untouched required fields and lost server-side errors
+(drizzle-css 0.1.8); the stylesheet could be served stale after a deploy
+(alpha.5).
