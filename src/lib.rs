@@ -41,6 +41,7 @@ use tracing_subscriber::filter::LevelFilter;
 mod assets;
 mod client_ip;
 pub mod content;
+mod identity;
 pub mod layouts;
 pub mod markdown;
 mod rate_limit;
@@ -51,6 +52,7 @@ mod view;
 
 pub use client_ip::ClientIp;
 pub use content::Content;
+pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
 pub use screen::ScreenContext;
 pub use view::page;
@@ -147,6 +149,8 @@ pub struct Site {
     route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
     // Terminal versions of registered routes, from `screen`.
     screens: Vec<(&'static str, screen::ScreenFn)>,
+    // Who holds an SSH key, from `ssh_identity`.
+    identity: Option<identity::IdentityFn>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -163,6 +167,7 @@ impl Site {
             nav: Vec::new(),
             route_limits: Vec::new(),
             screens: Vec::new(),
+            identity: None,
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
@@ -207,6 +212,24 @@ impl Site {
         E: fmt::Display,
     {
         self.screens.push((path, screen::boxed(screen)));
+        self
+    }
+
+    // Recognise SSH visitors by their key: `identify` gets the key a visitor
+    // proved they hold and returns the name the site knows them by, or None.
+    // Screens see it as `ScreenContext::user`. Without this, SSH is anonymous
+    // as before; with it, clients offer their keys, an unlinked one is
+    // passed over, and a visitor with no linked key is still let in,
+    // anonymously. A failed or slow (5s) lookup is logged and treated as
+    // anonymous. Calling this again replaces the lookup.
+    #[must_use]
+    pub fn ssh_identity<F, Fut, E>(mut self, identify: F) -> Self
+    where
+        F: Fn(SshKey) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Option<String>, E>> + Send + 'static,
+        E: fmt::Display,
+    {
+        self.identity = Some(identity::boxed(identify));
         self
     }
 
@@ -348,9 +371,10 @@ impl Site {
         // ponytail: no graceful shutdown for SSH connections yet — add if abrupt
         // disconnects on redeploy become a problem.
         let screens = Arc::new(self.screens.clone());
+        let identity = self.identity.clone();
         tokio::spawn(async move {
             let host_key = config.ssh_host_key.as_deref();
-            if let Err(err) = ssh::serve(ssh_addr, host_key, content, screens).await {
+            if let Err(err) = ssh::serve(ssh_addr, host_key, content, screens, identity).await {
                 tracing::error!("ssh server error: {err}");
             }
         });

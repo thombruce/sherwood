@@ -18,6 +18,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -29,9 +30,10 @@ use ratatui::{Frame, TerminalOptions, Viewport};
 use russh::keys::{PrivateKey, ssh_key};
 use russh::server::ChannelOpenHandle;
 use russh::server::{Auth, Config, Handler, Msg, Server, Session};
-use russh::{Channel, ChannelId, Pty};
+use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 
 use crate::content::{Content, Doc, Listing, NavLink, Target};
+use crate::identity::{self, IdentityFn};
 use crate::layouts;
 use crate::markdown;
 use crate::screen::{self, ScreenFn};
@@ -47,16 +49,31 @@ pub async fn serve(
     host_key_pem: Option<&str>,
     content: Arc<Content>,
     screens: Screens,
+    identity: Option<IdentityFn>,
 ) -> std::io::Result<()> {
     let config = Arc::new(Config {
         keys: vec![host_key(host_key_pem)?],
+        // Never offer passwords, so clients don't prompt for one: visitors
+        // authenticate by key, or not at all (keyboard-interactive, accepted
+        // silently as anonymous).
+        methods: MethodSet::from(&[MethodKind::PublicKey, MethodKind::KeyboardInteractive][..]),
+        // Rejections are padded to a constant time so password checks don't
+        // leak by timing; there are none here. Rejecting "none" is just the
+        // nudge to offer keys, and each unlinked key a visitor's client tries
+        // costs this, so keep it short.
+        auth_rejection_time: Duration::from_millis(100),
+        auth_rejection_time_initial: Some(Duration::ZERO),
         ..Config::default()
     });
 
     // Bind first so "listening" is only logged once it's true.
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("ssh listening on {addr}");
-    let mut server = AppServer { content, screens };
+    let mut server = AppServer {
+        content,
+        screens,
+        identity,
+    };
     server.run_on_socket(config, &listener).await
 }
 
@@ -77,6 +94,7 @@ fn host_key(pem: Option<&str>) -> std::io::Result<PrivateKey> {
 struct AppServer {
     content: Arc<Content>,
     screens: Screens,
+    identity: Option<IdentityFn>,
 }
 
 impl Server for AppServer {
@@ -86,6 +104,8 @@ impl Server for AppServer {
         Conn {
             content: self.content.clone(),
             screens: Arc::clone(&self.screens),
+            identity: self.identity.clone(),
+            user: None,
             route_text: Text::default(),
             loaded_at: None,
             size: (80, 24),
@@ -102,6 +122,9 @@ type Term = Terminal<CrosstermBackend<Vec<u8>>>;
 struct Conn {
     content: Arc<Content>,
     screens: Screens,
+    // The site's key lookup, if it has one, and who it found.
+    identity: Option<IdentityFn>,
+    user: Option<String>,
     // The open route screen's text, as last loaded, and when that load ended.
     route_text: Text<'static>,
     loaded_at: Option<std::time::Instant>,
@@ -222,15 +245,46 @@ impl App {
 impl Handler for Conn {
     type Error = russh::Error;
 
+    // Authentication. Without `Site::ssh_identity` everyone is anonymous and
+    // let straight in. With it: reject "none" so the client offers its keys;
+    // accept every *offered* key (russh's default), since rejecting unknown
+    // ones there would let anyone holding a public key (GitHub publishes
+    // them) probe whether it's linked; then, once a key's signature is
+    // verified, ask the site who holds it. A known key signs the visitor in;
+    // an unknown one is rejected so the client tries its next; with none
+    // left it ends at keyboard-interactive, accepted as anonymous. The login
+    // name (`ssh ada@…`) is the client's choice, so it's never trusted.
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
-        Ok(Auth::Accept)
+        if self.identity.is_none() {
+            return Ok(Auth::Accept);
+        }
+        Ok(keys_then_anonymous())
     }
 
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        _key: &ssh_key::PublicKey,
+        key: &ssh_key::PublicKey,
     ) -> Result<Auth, Self::Error> {
+        let Some(lookup) = &self.identity else {
+            return Ok(Auth::Accept);
+        };
+        match identity::identify(lookup, key).await {
+            Some(name) => {
+                self.user = Some(name);
+                Ok(Auth::Accept)
+            }
+            None => Ok(keys_then_anonymous()),
+        }
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        _response: Option<russh::server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        // No prompts: just the way in for a visitor with no linked key.
         Ok(Auth::Accept)
     }
 
@@ -373,7 +427,8 @@ impl Conn {
             return;
         };
         if let Some((path, screen)) = self.screens.get(idx) {
-            self.route_text = screen::load(screen, path, Arc::clone(&self.content)).await;
+            let (content, user) = (Arc::clone(&self.content), self.user.clone());
+            self.route_text = screen::load(screen, path, content, user).await;
             self.loaded_at = Some(std::time::Instant::now());
         }
     }
@@ -541,6 +596,17 @@ fn dim(v: u32) -> u16 {
     const MAX_DIM: u16 = 500;
     // Values above u16::MAX saturate, then clamp bounds them into [1, MAX_DIM].
     u16::try_from(v).unwrap_or(u16::MAX).clamp(1, MAX_DIM)
+}
+
+// Reject an auth attempt, steering the client to its keys or, failing those,
+// keyboard-interactive (accepted as anonymous).
+fn keys_then_anonymous() -> Auth {
+    Auth::Reject {
+        proceed_with_methods: Some(MethodSet::from(
+            &[MethodKind::PublicKey, MethodKind::KeyboardInteractive][..],
+        )),
+        partial_success: false,
+    }
 }
 
 // Max reading-column width; the column is centered when the terminal is wider.
@@ -899,12 +965,80 @@ mod tests {
         Conn {
             content: Arc::new(c),
             screens,
+            identity: None,
+            user: None,
             route_text: Text::default(),
             loaded_at: None,
             size: (80, 24),
             term: None,
             app: App::new(0),
         }
+    }
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    // A fresh public key.
+    fn public_key() -> Result<russh::keys::PublicKey, russh::keys::ssh_key::Error> {
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            .map(|k| k.public_key().clone())
+    }
+
+    #[tokio::test]
+    async fn ssh_identity_signs_in_a_linked_key_and_lets_others_in_anonymously() -> TestResult {
+        use russh::server::{Auth, Handler};
+        let ada = public_key()?;
+        let linked = crate::identity::SshKey::from_public(&ada)?
+            .openssh()
+            .to_owned();
+        // The screen shows who it was opened by.
+        let screens: Screens = Arc::new(vec![(
+            "/book",
+            screen::boxed(|ctx: screen::ScreenContext| async move {
+                Ok::<_, String>(Text::from(ctx.user.unwrap_or_else(|| "anonymous".into())))
+            }),
+        )]);
+        let mut c = conn(screens);
+        c.identity = Some(crate::identity::boxed(move |key: crate::SshKey| {
+            let known = key.openssh() == linked;
+            async move { Ok::<_, String>(known.then(|| "ada".to_owned())) }
+        }));
+
+        // "none" is refused, steering the client to its keys.
+        let none = c.auth_none("whoever").await;
+        assert!(matches!(none, Ok(Auth::Reject { .. })));
+        // An unlinked key is passed over; the login name is ignored.
+        let other = c.auth_publickey("ada", &public_key()?).await;
+        assert!(matches!(other, Ok(Auth::Reject { .. })));
+        assert_eq!(c.user, None);
+        // The linked key signs the visitor in, whatever login name they used.
+        let signed = c.auth_publickey("not-ada", &ada).await;
+        assert!(matches!(signed, Ok(Auth::Accept)));
+        assert_eq!(c.user.as_deref(), Some("ada"));
+        // Screens see who it is.
+        c.handle_key(b'o');
+        c.load_route().await;
+        assert_eq!(c.route_text, Text::from("ada"));
+
+        // A visitor with no linked key still gets in, anonymously.
+        let mut stranger = conn(Arc::new(Vec::new()));
+        stranger.identity = c.identity.clone();
+        let kbd = stranger.auth_keyboard_interactive("x", "", None).await;
+        assert!(matches!(kbd, Ok(Auth::Accept)));
+        assert_eq!(stranger.user, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_ssh_identity_everyone_is_let_straight_in() -> TestResult {
+        use russh::server::{Auth, Handler};
+        let mut c = conn(Arc::new(Vec::new()));
+        assert!(matches!(c.auth_none("x").await, Ok(Auth::Accept)));
+        assert!(matches!(
+            c.auth_publickey("x", &public_key()?).await,
+            Ok(Auth::Accept)
+        ));
+        assert_eq!(c.user, None);
+        Ok(())
     }
 
     #[test]

@@ -60,6 +60,20 @@ Site::new(&CONTENT)
 
 Over SSH, the route's nav entry then gets a key. Its screen loads when opened, and `r` reloads it. The function can capture your own state (a database pool) like a route, and receives a `ScreenContext` with the site's `content`. If it returns an error, or takes longer than 10 seconds, the error is logged and the visitor sees a short message instead. The time limit can only interrupt the function at an `.await`, so keep blocking work (a synchronous database driver, a long computation) in `tokio::task::spawn_blocking`. Over SSH, a screen opens by its nav entry's key: give it one with `Site::nav`, or it can't be reached (the site warns at startup). Forms stay on the web: a screen is read-only. The path must be a registered route given one screen, or the site fails to load.
 
+### Signed in over SSH
+
+A visitor's SSH key can say who they are. `Site::ssh_identity` takes an async function from the key they proved they hold (`sherwood::SshKey`) to the name your site knows them by, or `None`; screens receive it as `ScreenContext::user`:
+
+```rust
+Site::new(&CONTENT)
+    .ssh_identity(move |key| owner(pool.clone(), key)) // look up key.openssh()
+    .screen("/book", move |ctx| book(pool2.clone(), ctx.user))
+```
+
+Store keys as `SshKey::parse` gives them (`key.openssh()`: the algorithm and key, without the comment), which is also how the lookup receives them, so a pasted `.pub` line matches. Sherwood stores nothing itself.
+
+Visitors without a linked key still get in, anonymously, and are never asked for a password. Only the key counts: the login name (`ssh ada@…`) is the client's choice and is ignored. A lookup that fails or takes over 5 seconds is logged, and the visitor carries on anonymously. Without `ssh_identity`, SSH stays anonymous for everyone.
+
 ## Rate limits
 
 Every request already counts toward the site-wide limit (see [deploying](/guide/deploying)). A route that takes attempts, like a login or sign-up form, can have a tighter one, in posts a minute per client:

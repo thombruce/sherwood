@@ -1,0 +1,140 @@
+//! Who an SSH visitor is, from the public key they authenticate with.
+
+use std::fmt::{self, Display};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::keys::{HashAlg, PublicKey};
+
+/// An SSH public key, as a site stores and compares it: the OpenSSH form
+/// without its comment (`ssh-ed25519 AAAA…`), plus its SHA256 fingerprint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshKey {
+    openssh: String,
+    fingerprint: String,
+}
+
+impl SshKey {
+    /// Parse a public key as a visitor pastes it (a line of
+    /// `~/.ssh/id_ed25519.pub`, comment optional).
+    ///
+    /// # Errors
+    /// The text isn't an OpenSSH public key.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        PublicKey::from_openssh(line.trim())
+            .map_err(|_| "That isn't an SSH public key.".to_owned())
+            .and_then(|key| Self::from_public(&key))
+    }
+
+    pub(crate) fn from_public(key: &PublicKey) -> Result<Self, String> {
+        // Without its comment, so the same key always compares equal.
+        let bare = PublicKey::new(key.key_data().clone(), "");
+        let openssh = bare.to_openssh().map_err(|err| err.to_string())?;
+        Ok(Self {
+            openssh: openssh.trim_end().to_owned(),
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+        })
+    }
+
+    /// `algorithm base64`, the form to store and look up.
+    #[must_use]
+    pub fn openssh(&self) -> &str {
+        &self.openssh
+    }
+
+    /// `SHA256:…`, as `ssh-keygen -l` shows it: for listing keys.
+    #[must_use]
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+}
+
+type Found = Result<Option<String>, String>;
+
+// The site's lookup from a verified key to a name, boxed.
+pub type IdentityFn =
+    Arc<dyn Fn(SshKey) -> Pin<Box<dyn Future<Output = Found> + Send>> + Send + Sync>;
+
+pub fn boxed<F, Fut, E>(identify: F) -> IdentityFn
+where
+    F: Fn(SshKey) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Option<String>, E>> + Send + 'static,
+    E: Display,
+{
+    Arc::new(move |key| {
+        let finding = identify(key);
+        Box::pin(async move { finding.await.map_err(|err| err.to_string()) })
+    })
+}
+
+// Longest a lookup may take before the visitor carries on anonymously.
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+// Who holds `key`, per the site; None if no one (or the lookup failed, which
+// is logged), so the visitor carries on anonymously.
+pub async fn identify(lookup: &IdentityFn, key: &PublicKey) -> Option<String> {
+    let key = match SshKey::from_public(key) {
+        Ok(key) => key,
+        Err(err) => {
+            tracing::warn!("ssh identity: unreadable key: {err}");
+            return None;
+        }
+    };
+    let fingerprint = key.fingerprint.clone();
+    match tokio::time::timeout(TIMEOUT, lookup(key)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(err)) => {
+            tracing::error!("ssh identity for {fingerprint}: {err}");
+            None
+        }
+        Err(_) => {
+            tracing::error!("ssh identity for {fingerprint}: timed out");
+            None
+        }
+    }
+}
+
+impl Display for SshKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.openssh)
+    }
+}
+
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
+mod tests {
+    use super::SshKey;
+    use russh::keys::{PrivateKey, ssh_key::Algorithm};
+
+    // A fresh ed25519 public key, as `ssh-keygen` would write it (no comment).
+    fn key() -> Result<String, String> {
+        let private = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
+            .map_err(|err| err.to_string())?;
+        private
+            .public_key()
+            .to_openssh()
+            .map(|line| line.trim_end().to_owned())
+            .map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn keys_parse_without_their_comment() -> Result<(), String> {
+        let key = key()?;
+        let bare = SshKey::parse(&key)?;
+        let commented = SshKey::parse(&format!("  {key} ada@laptop\n"))?;
+        assert_eq!(bare, commented, "the comment and whitespace don't matter");
+        assert_eq!(bare.openssh(), key);
+        assert!(
+            bare.fingerprint().starts_with("SHA256:"),
+            "{}",
+            bare.fingerprint()
+        );
+        assert!(SshKey::parse("not a key").is_err());
+        assert!(SshKey::parse("").is_err());
+        Ok(())
+    }
+}

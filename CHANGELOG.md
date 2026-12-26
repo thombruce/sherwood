@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::ssh_identity(f)`: recognise SSH visitors by key. `f` maps the public
+  key a visitor proved they hold to the name the site knows them by; screens
+  get it as `ScreenContext::user`. Unlinked visitors still get in,
+  anonymously; passwords are never offered; the login name is ignored. A
+  lookup that fails or takes over 5s is logged and treated as anonymous.
+  Without it, SSH is anonymous as before.
+- `sherwood::SshKey`: a public key normalised as sites should store it
+  (`openssh()`, without its comment) with its `fingerprint()`, and `parse`
+  for validating a pasted `.pub` line.
+- `ScreenContext::user`.
+
+### Changed
+
+- SSH rejections are padded to 100ms (the first, to "none", isn't padded)
+  instead of 1s, since there are no passwords to protect by timing.
+
 ## [0.10.0-alpha.7] - 2026-12-26
 
 Registered routes can open over SSH (ROADMAP.md step 5), read-only.

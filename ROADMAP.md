@@ -130,9 +130,16 @@ implementation of the hook) only if sites end up repeating the same code.
 The guestbook built sessions, auth and forms on these crates through
 `Site::layer` with no engine change (stage 3). What remains engine work is
 below and in Findings.
-- **SSH keys as identity.** russh already authenticates by public key. Linking
-  a key to an account lets one user be signed in on both frontends. This is
-  Sherwood-specific and belongs in the engine.
+- **SSH keys as identity** ✅. `Site::ssh_identity(f)`: the site maps a
+  *verified* public key (`sherwood::SshKey`, normalised without its comment)
+  to the name it knows the visitor by; the engine stores nothing. Screens get
+  it as `ScreenContext::user`. With a hook set, "none" is rejected so clients
+  offer keys; every *offered* key is accepted (rejecting unknown ones there
+  would let anyone with a published public key probe whether it's linked);
+  after verification an unlinked key is rejected so the client tries its
+  next, and a visitor with none linked ends at keyboard-interactive, accepted
+  silently as anonymous. Passwords are never offered. The SSH login name is
+  client-chosen and ignored. Without a hook, SSH is anonymous as before.
 
 ### 5. Dynamic pages over SSH
 
@@ -259,7 +266,8 @@ Each stage raises one engine question at a time.
 4. **Entries over SSH.** Forces step 5, dynamic pages in the TUI.
 5. **SSH keys as identity**, then signing from the TUI. Forces the engine's
    SSH auth hook. TUI text input is the hardest part; a read-only greeting by
-   name can come first.
+   name can come first. The greeting is done (`Site::ssh_identity`; keys
+   linked on the web at `/keys`); signing from the TUI is next.
 
 Stages 1–3 should need no engine change; if they do, steps 1 and 2 missed
 something. Stages 4–5 are where the engine grows.
