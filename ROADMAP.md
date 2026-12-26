@@ -273,9 +273,12 @@ variables, a bespoke auth system.
 ## The second site: a guestbook with accounts
 
 Built as an app to drive steps 3–5. When it is built without workarounds,
-Sherwood's API is ready for crates.io (thombruce/thombruce.com#28). A sibling
-directory in the workspace (e.g. `guestbook/`), run locally first; a Fly
-volume holds its SQLite file once it's worth deploying.
+Sherwood's API is ready for crates.io (thombruce/thombruce.com#28; see
+"crates.io readiness" below). A sibling directory in the workspace
+(`guestbook/`), local only; a Fly volume would hold its SQLite file if it's
+ever deployed.
+
+**All five stages are done** (sherwood alpha.9).
 
 The data model is three tables (users, SSH keys, entries), and it exercises
 every feature the roadmap aims at:
@@ -301,20 +304,23 @@ Each stage raises one engine question at a time.
 4. **Entries over SSH.** Forces step 5, dynamic pages in the TUI.
 5. **SSH keys as identity**, then signing from the TUI. Forces the engine's
    SSH auth hook. TUI text input is the hardest part; a read-only greeting by
-   name can come first. The greeting is done (`Site::ssh_identity`; keys
-   linked on the web at `/keys`); signing from the TUI is next.
+   name can come first. Done: keys are linked on the web at `/keys`,
+   `Site::ssh_identity` recognises them, and the Book screen's `s` action
+   (`Site::action`) signs from the terminal.
 
 Stages 1–3 should need no engine change; if they do, steps 1 and 2 missed
 something. Stages 4–5 are where the engine grows.
 
-Stages 1–3 are done (local only, not deployed). They needed one engine change,
-`Site::nav` (alpha.4), and one Drizzle fix, `:user-invalid`/`aria-invalid`
-form errors (drizzle-css 0.1.8). The stylesheet fingerprint (alpha.5) came
-from verifying that fix.
+Stages 1–3 needed one engine change, `Site::nav` (alpha.4), and one Drizzle
+fix, `:user-invalid`/`aria-invalid` form errors (drizzle-css 0.1.8). The
+stylesheet fingerprint (alpha.5) came from verifying that fix. Rate limiting
+(step 6, alpha.6) came from stage 3's login form. Stages 4–5 grew the engine
+as planned: `Site::screen` (alpha.7), `Site::ssh_identity` (alpha.8) and
+`Site::action` (alpha.9).
 
 ### Findings
 
-Open, from stages 1–3:
+Open:
 
 1. **The page frame can't vary per request.** `page()` renders the same nav
    for every visitor, so "Log in" or "Signed in as ada · Log out" can't sit
@@ -325,19 +331,51 @@ Open, from stages 1–3:
 2. **Route state is repetitive.** The guestbook clones one pool into four
    route closures, twice each for routes with GET and POST. Step 1 chose
    closures over generic `Site<S>` state and said to revisit if this
-   happened; it has. Weigh `Site<S>` with axum `State<S>` (handlers take
-   `State(pool)`) against a small helper; decide with stage 4's routes in
-   view.
+   happened; it has. By stage 5 it's nine closures each cloning the same
+   pool (routes, a screen, an action, the SSH identity lookup). Weigh
+   `Site<S>` with axum `State<S>` (handlers take `State(pool)`; screens,
+   actions and the lookup get `&S`) against a small helper.
 3. **Cross-origin protection could be an engine default.** Every site with
    forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
    (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,
    would make sites safe without thinking about it. Wait for a second site
    with forms before moving it.
-4. **No login rate limiting.** Password guessing isn't throttled. Fine while
-   the guestbook is local; it can't be done well from the site alone (no
-   client IP, no SSH access), so it became step 6, required before deploying.
+4. **Sites can't build a `ScreenContext`** (it's `#[non_exhaustive]`), so a
+   site tests its screen and action functions by calling their inner logic
+   directly, as the guestbook does. Fine so far; a `ScreenContext::new` if
+   sites need more.
+5. **Never deployed.** The guestbook has only run locally, so a Fly volume
+   for SQLite, `TRUSTED_PROXY_HEADER` with real traffic, and SSH behind Fly's
+   proxy (step 6 part 3) are untested against an app. Deploying it, even
+   briefly, would close that.
 
 Resolved: registered routes couldn't join the nav (`Site::nav`, alpha.4);
 Drizzle flagged untouched required fields and lost server-side errors
 (drizzle-css 0.1.8); the stylesheet could be served stale after a deploy
-(alpha.5).
+(alpha.5); login attempts weren't rate-limited (`Site::rate_limit`, alpha.6;
+the guestbook limits `/login` and `/signup` to 5 a minute).
+
+### crates.io readiness
+
+The test was "a second site built without workarounds". The guestbook needed
+none it couldn't remove: every engine gap it hit became an engine change. So
+the question is now when to publish, and it's thombruce/thombruce.com#28's to
+answer. What bears on it:
+
+- **Two open findings would change public API.** The per-request page frame
+  (finding 1) changes how `page()` and the nav are built; route state
+  (finding 2), if it becomes `Site<S>`, changes `Site`'s type and every
+  route, screen and action signature. Anything else on the roadmap (forms,
+  interactive screens, SSH limits, Drizzle as an optional feature) can land
+  as additions.
+- **Pre-1.0 allows breaking minors** (0.11 after 0.10), so publishing doesn't
+  lock the API. But each break costs every site a migration, and today there
+  are only two, both ours: changes are cheapest now.
+- **Docs.** sherwood.thombruce.com is current (the stale 0.9 docs are
+  replaced). The guide covers every `Site` builder method and `serve`/
+  `export`; `load` and `router`, used for testing a site, are only in the
+  code's comments, worth a short "Testing" page before publishing.
+
+Recommendation: settle findings 1 and 2 first (each a PR, with the guestbook
+and thombruce.com migrated alongside), then publish 0.10.0. If publishing
+sooner matters more, publish now and make them 0.11.
