@@ -45,6 +45,18 @@ Site::new(&CONTENT).route("/guests", move |content| {
 
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
 
+## Rate limits
+
+Every request already counts toward the site-wide limit (see [deploying](/guide/deploying)). A route that takes attempts, like a login or sign-up form, can have a tighter one, in posts a minute per client:
+
+```rust
+Site::new(&CONTENT)
+    .route("/login", login)
+    .rate_limit("/login", 5)
+```
+
+It applies to the route's form posts and other unsafe methods; reading the page stays under the site-wide limit. A client over it gets `429 Too Many Requests` with a `Retry-After`. Like the site-wide limit, it counts public addresses only, so behind a proxy it needs `$TRUSTED_PROXY_HEADER`. The path must be a registered route given one limit of at least 1, or the site fails to load.
+
 ## Middleware
 
 `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.

@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead. IPv4-mapped IPv6 is folded to IPv4. None is trusted by default.
   The first part of rate limiting (ROADMAP.md step 6).
 - Request log lines carry `client=<address>`.
+- `Site::rate_limit(path, per_minute)`: a tighter limit on a registered
+  route's form posts (and other unsafe methods), e.g. 5 a minute on a login
+  form. Reads stay under the site-wide limit; same public-only rule and 429
+  with `Retry-After`; applies even with `$RATE_LIMIT` off. An unregistered
+  path, a second limit for one route, or 0 fails `load`.
 - `Error::Config`: `serve` refuses to start on an invalid
   `$TRUSTED_PROXY_HEADER` or `$RATE_LIMIT`.
 - A default HTTP rate limit: `$RATE_LIMIT` requests a minute per client,

@@ -67,7 +67,7 @@ fn hello(content: Arc<Content>) -> MethodRouter {
 Site::new(&CONTENT).route("/hello", hello)
 ```
 
-`page` wraps a body in the same frame as every other page: head, stylesheet, and nav. A route can also be a closure capturing state from your `main` (a DB pool, config), `Site::nav(path, label, order)` lists a route in the nav (web only, for now), and `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route.
+`page` wraps a body in the same frame as every other page: head, stylesheet, and nav. A route can also be a closure capturing state from your `main` (a DB pool, config), `Site::nav(path, label, order)` lists a route in the nav (web only, for now), `Site::rate_limit(path, per_minute)` gives a route's form posts a tighter limit, and `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route.
 
 ## Layouts
 
