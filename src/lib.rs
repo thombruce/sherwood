@@ -357,6 +357,13 @@ impl Site {
                     action.label, action.key
                 ));
             }
+            // Signed-in only, but nobody can sign in: it could never show.
+            if action.signed_in && self.identity.is_none() {
+                return Err(format!(
+                    "action {} on {path} is signed-in only, but the site has no ssh_identity",
+                    action.label
+                ));
+            }
         }
         Ok(())
     }
@@ -685,6 +692,21 @@ mod tests {
                 .action("/count", sign, act)
                 .action("/count", Action::new('s', "say", "What"), act)),
             "action say on /count: key 's' is taken by another action"
+        );
+        assert_eq!(
+            err(site()
+                .screen("/count", text)
+                .action("/count", sign.signed_in(), act)),
+            "action sign on /count is signed-in only, but the site has no ssh_identity"
+        );
+        let anyone = |_: SshKey| async { Ok::<_, String>(None) };
+        assert!(
+            site()
+                .screen("/count", text)
+                .action("/count", sign.signed_in(), act)
+                .ssh_identity(anyone)
+                .load()
+                .is_ok()
         );
     }
 

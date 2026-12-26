@@ -13,6 +13,10 @@ pub enum Key {
     Backspace,
     /// A lone Escape, not the start of an arrow or other sequence.
     Esc,
+    /// Alt (Meta) with a printable ASCII key: Escape then the key, as
+    /// terminals send it (readline habits like Alt-b). Ignored for now, so it
+    /// can't be read as Escape plus a command.
+    Alt(char),
     Up,
     Down,
     Left,
@@ -27,6 +31,11 @@ pub enum Key {
 }
 
 const ESC: u8 = 0x1b;
+
+// Longest escape sequence the decoder will wait for. Real keys are a handful
+// of bytes; a client sending endless parameter bytes would otherwise make the
+// carried-over sequence (and each read's rescan of it) grow without bound.
+const MAX_SEQUENCE: usize = 32;
 
 /// Turns byte chunks into keys, carrying an incomplete UTF-8 character or
 /// escape sequence over to the next chunk.
@@ -88,17 +97,23 @@ fn escape(bytes: &[u8]) -> Option<(Key, usize)> {
             let mut end = 2;
             while matches!(bytes.get(end), Some(0x20..=0x3f)) {
                 end = end.saturating_add(1);
+                // Too long to be a key: drop what's been read.
+                if end >= MAX_SEQUENCE {
+                    return Some((Key::Other, end));
+                }
             }
-            let final_byte = *bytes.get(end)?;
             let params = bytes.get(2..end).unwrap_or_default();
-            let key = match (params, final_byte) {
+            let key = match (params, *bytes.get(end)?) {
                 (b"", b'A') => Key::Up,
                 (b"", b'B') => Key::Down,
                 (b"", b'C') => Key::Right,
                 (b"", b'D') => Key::Left,
                 (b"5", b'~') => Key::PageUp,
                 (b"6", b'~') => Key::PageDown,
-                _ => Key::Other,
+                (_, 0x40..=0x7e) => Key::Other,
+                // Not a final byte (a control key, say): the sequence ends
+                // here, and that byte is read as a key of its own.
+                _ => return Some((Key::Other, end)),
             };
             Some((key, end.saturating_add(1)))
         }
@@ -113,7 +128,10 @@ fn escape(bytes: &[u8]) -> Option<(Key, usize)> {
             };
             Some((key, 3))
         }
-        // ESC alone, or then something else: the Escape key (then that).
+        // Alt with a printable key, or Alt-Backspace: one key, not two.
+        Some(&b @ 0x20..=0x7e) => Some((Key::Alt(char::from(b)), 2)),
+        Some(0x7f) => Some((Key::Other, 2)),
+        // ESC alone, or then another control byte: the Escape key (then that).
         _ => Some((Key::Esc, 1)),
     }
 }
@@ -167,7 +185,7 @@ impl LineInput {
     /// Apply an editing key. Returns whether the text changed.
     pub fn edit(&mut self, key: Key) -> bool {
         match key {
-            Key::Char(c) if !c.is_control() && self.text.chars().count() < self.max_chars => {
+            Key::Char(c) if accepted(c) && self.text.chars().count() < self.max_chars => {
                 self.text.push(c);
                 true
             }
@@ -180,6 +198,24 @@ impl LineInput {
             _ => false,
         }
     }
+}
+
+// Whether `c` may be typed into a line: not a control character, nor one that
+// changes how surrounding text is laid out (bidi overrides and marks, line
+// and paragraph separators), which could make text read differently from
+// what was typed, on the web or in other visitors' terminals.
+const fn accepted(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 // Tests are allowed to panic (asserts); the panic-restriction lints target the
@@ -222,11 +258,33 @@ mod tests {
         );
         // Unknown sequences are consumed whole, never leaking letters.
         assert_eq!(decode(&[b"\x1b[1;5Cx"]), [Key::Char('x')]);
-        // A lone Escape, alone or before other keys.
+        // A lone Escape; Escape then a key is Alt with it, one key.
         assert_eq!(decode(&[b"\x1b"]), [Key::Esc]);
-        assert_eq!(decode(&[b"\x1bq"]), [Key::Esc, Key::Char('q')]);
+        assert_eq!(decode(&[b"\x1bq"]), [Key::Alt('q')]);
+        assert_eq!(decode(&[b"\x1b\x7fx"]), [Key::Char('x')], "Alt-Backspace");
+        assert_eq!(decode(&[b"\x1b\x1b"]), [Key::Esc, Key::Esc]);
         // Other control bytes are dropped.
         assert_eq!(decode(&[b"a\x07\x1fb"]), [Key::Char('a'), Key::Char('b')]);
+    }
+
+    #[test]
+    fn a_sequence_can_neither_grow_without_bound_nor_swallow_a_key() {
+        // Endless parameter bytes: the sequence is dropped at the cap (what
+        // follows is plain text), so nothing is carried over beyond it.
+        let mut decoder = Decoder::default();
+        assert_eq!(decoder.decode(b"\x1b["), []);
+        for _ in 0..1000 {
+            decoder.decode(&[b'0'; 4096]);
+            assert!(decoder.pending.len() < 32, "carry stays bounded");
+        }
+        assert_eq!(decoder.decode(b"x"), [Key::Char('x')], "still decoding");
+        // Cut off just under the cap, it's carried (bounded) and completes.
+        decoder.decode(&[&b"\x1b["[..], &[b'1'; 20]].concat());
+        assert!(decoder.pending.len() < 32);
+        assert_eq!(decoder.decode(b"~x"), [Key::Char('x')], "the ~ ends it");
+        // A control key after a cut-off sequence is a key, not its end.
+        assert_eq!(decode(&[b"\x1b[", b"\x03"]), [Key::CtrlC]);
+        assert_eq!(decode(&[b"\x1b[1;\x04"]), [Key::CtrlD]);
     }
 
     #[test]
@@ -254,6 +312,13 @@ mod tests {
         assert_eq!(line.text(), "héll", "removes a whole character");
         assert!(!line.edit(Key::Char('\u{1b}')), "no control characters");
         assert!(!line.edit(Key::Char('\u{9b}')), "nor C1 ones");
+        for layout in ['\u{202e}', '\u{2066}', '\u{200f}', '\u{2028}', '\u{061c}'] {
+            assert!(
+                !line.edit(Key::Char(layout)),
+                "nor bidi or separators: {layout:?}"
+            );
+        }
+        assert!(!line.edit(Key::Alt('b')), "Alt keys aren't text");
         assert!(line.edit(Key::CtrlU));
         assert_eq!(line.text(), "");
         assert!(!line.edit(Key::Backspace));

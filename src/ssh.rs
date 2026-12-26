@@ -24,7 +24,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Text};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::{Frame, TerminalOptions, Viewport};
 use russh::keys::{PrivateKey, ssh_key};
@@ -793,7 +793,15 @@ fn ui(
         .prompt
         .as_ref()
         .filter(|_| matches!(app.screen, Screen::Route(_)));
-    let prompt_h = prompt.map_or(0, |p| if p.problem.is_some() { 2 } else { 1 });
+    // The refusal wraps (up to MAX_PROBLEM_LINES) at the reading column.
+    let column_w = frame.area().width.min(CONTENT_WIDTH);
+    let problem = prompt.and_then(|p| p.problem.as_deref()).map(problem_text);
+    let problem_h = problem.as_ref().map_or(0, |para| {
+        u16::try_from(para.line_count(column_w))
+            .unwrap_or(u16::MAX)
+            .min(MAX_PROBLEM_LINES)
+    });
+    let prompt_h = prompt.map_or(0, |_| problem_h.saturating_add(1));
     let [main, prompt_area, foot] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(prompt_h),
@@ -809,10 +817,13 @@ fn ui(
     };
     let body = column(main);
     if let Some(prompt) = prompt {
-        frame.render_widget(
-            prompt_text(prompt, column(prompt_area).width),
-            column(prompt_area),
-        );
+        let [problem_area, input_area] =
+            Layout::vertical([Constraint::Length(problem_h), Constraint::Length(1)])
+                .areas(column(prompt_area));
+        if let Some(problem) = problem {
+            frame.render_widget(problem, problem_area);
+        }
+        frame.render_widget(input_line(prompt, input_area.width), input_area);
     }
 
     let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
@@ -846,27 +857,38 @@ fn route_footer(route: &RouteView) -> String {
     out
 }
 
-// The prompt's lines: the site's refusal (bold), then `Label: typed_`,
-// showing the end of what's typed when it's wider than the column.
-fn prompt_text(prompt: &PromptView, width: u16) -> Paragraph<'static> {
-    let mut lines = Vec::new();
-    if let Some(problem) = &prompt.problem {
-        lines.push(Line::styled(
-            problem.clone(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ));
-    }
+// Max lines a refusal may wrap to above the prompt.
+const MAX_PROBLEM_LINES: u16 = 3;
+
+// The site's refusal, bold, wrapped to the column.
+fn problem_text(problem: &str) -> Paragraph<'static> {
+    Paragraph::new(problem.to_owned())
+        .style(Style::default().add_modifier(Modifier::BOLD))
+        .wrap(Wrap { trim: true })
+}
+
+// `Label: typed_`, showing the end of what's typed when it's wider than the
+// column. Measured in terminal columns, not characters: CJK and most emoji
+// take two, so counting characters would push the cursor off the edge.
+fn input_line(prompt: &PromptView, width: u16) -> Line<'static> {
     let lead = format!("{}: ", prompt.label);
+    let columns = |s: &str| Span::raw(s).width();
     let room = usize::from(width)
-        .saturating_sub(lead.chars().count())
+        .saturating_sub(columns(&lead))
         .saturating_sub(1);
-    let typed: String = {
-        let chars: Vec<char> = prompt.text.chars().collect();
-        let skip = chars.len().saturating_sub(room);
-        chars.into_iter().skip(skip).collect()
-    };
-    lines.push(Line::from(format!("{lead}{typed}_")));
-    Paragraph::new(lines)
+    // Take characters from the end until the next would overflow.
+    let mut used = 0usize;
+    let mut tail: Vec<char> = Vec::new();
+    for c in prompt.text.chars().rev() {
+        let w = columns(c.encode_utf8(&mut [0; 4]));
+        if used.saturating_add(w) > room {
+            break;
+        }
+        used = used.saturating_add(w);
+        tail.push(c);
+    }
+    let typed: String = tail.into_iter().rev().collect();
+    Line::from(format!("{lead}{typed}_"))
 }
 
 // Assign each label a unique nav key: the first of its letters not already
@@ -1469,6 +1491,14 @@ mod tests {
             "screen reloaded"
         );
 
+        // Alt keys (readline habits like Alt-b) neither cancel nor type.
+        c.open_action('s');
+        c.handle_prompt_key(Key::Char('x'));
+        c.handle_prompt_key(Key::Alt('b'));
+        let prompt = c.prompt.as_ref().ok_or("Alt-b cancelled the prompt")?;
+        assert_eq!(prompt.line.text(), "x");
+        c.prompt = None;
+
         // Esc cancels without sending.
         c.open_action('s');
         c.handle_prompt_key(Key::Char('x'));
@@ -1476,6 +1506,39 @@ mod tests {
         assert!(c.prompt.is_none());
         assert_eq!(signed.lock().map_err(|e| e.to_string())?.len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn the_prompt_fits_wide_characters_and_wraps_a_long_refusal() {
+        let prompt = super::PromptView {
+            label: "Message",
+            text: "漢字".repeat(30),
+            problem: Some(
+                "That message is far too long to fit on one line of this narrow screen.".into(),
+            ),
+        };
+        // 20 columns: the line stays within them and keeps its cursor, though
+        // each character takes two.
+        let line = super::input_line(&prompt, 20);
+        assert!(line.width() <= 20, "{line:?} is {} wide", line.width());
+        assert!(line.to_string().ends_with("字_"), "{line}");
+
+        let view = super::RouteView {
+            prompt: Some(prompt),
+            ..super::RouteView::default()
+        };
+        let c = conn(book_screens(false));
+        let mut app = App::new(0);
+        app.screen = Screen::Route(0);
+        let mut term = Terminal::new(TestBackend::new(30, 12)).unwrap_or_else(|e| match e {});
+        term.draw(|f| ui(f, &mut app, &c.content, &[], &view))
+            .unwrap_or_else(|e| match e {});
+        let screen = term.backend().to_string();
+        assert!(
+            screen.contains("narrow screen."),
+            "refusal wrapped, not cut:\n{screen}"
+        );
+        assert!(screen.contains('_'), "cursor shown:\n{screen}");
     }
 
     #[test]

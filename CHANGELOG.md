@@ -15,14 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prompt closes and the screen reloads) or `Outcome::Rejected(message)`
   (shown, keeping the text). `Action::new(key, label, prompt)`;
   `.signed_in()` offers it only to visitors recognised by their SSH key.
-  Input is one line of at most 1000 characters with no control characters.
+  Input is one line of at most 1000 characters, without control characters
+  or the bidi and separator characters that change how text lays out. A
+  signed-in-only action on a site without `ssh_identity` fails `load`.
 - `sherwood::Action`, `sherwood::Outcome`.
 
 ### Changed
 
 - SSH input is decoded into keys before screens see it, carrying split
   UTF-8 characters and escape sequences across network reads (previously a
-  sequence split across reads was dropped).
+  sequence split across reads was dropped). A sequence is capped at 32 bytes
+  and ends at its first non-final byte, so it can't grow without bound or
+  swallow a following Ctrl-C. Escape then a key reads as Alt with it, so
+  Alt-b no longer counts as "back".
 
 ## [0.10.0-alpha.8] - 2026-12-26
 
