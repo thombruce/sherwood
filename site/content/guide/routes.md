@@ -60,6 +60,25 @@ Site::new(&CONTENT)
 
 Over SSH, the route's nav entry then gets a key. Its screen loads when opened, and `r` reloads it. The function can capture your own state (a database pool) like a route, and receives a `ScreenContext` with the site's `content`. If it returns an error, or takes longer than 10 seconds, the error is logged and the visitor sees a short message instead. The time limit can only interrupt the function at an `.await`, so keep blocking work (a synchronous database driver, a long computation) in `tokio::task::spawn_blocking`. Over SSH, a screen opens by its nav entry's key: give it one with `Site::nav`, or it can't be reached (the site warns at startup). Forms stay on the web: a screen is read-only. The path must be a registered route given one screen, or the site fails to load.
 
+### Signed in over SSH
+
+A visitor's SSH key can say who they are. `Site::ssh_identity` takes an async function from the key they proved they hold (`sherwood::SshKey`) to the name your site knows them by, or `None`; screens receive it as `ScreenContext::user`:
+
+```rust
+Site::new(&CONTENT)
+    .ssh_identity(move |key| owner(pool.clone(), key)) // look up key.openssh()
+    .screen("/book", move |ctx| book(pool2.clone(), ctx.user))
+```
+
+Store keys as `SshKey::parse` gives them (`key.openssh()`: the algorithm and key, without the comment), which is also how the lookup receives them, so a pasted `.pub` line matches. Sherwood stores nothing itself.
+
+Visitors without a linked key still get in, anonymously, and are never asked for a password. Only the key counts: the login name (`ssh ada@…`) is the client's choice and is ignored. A lookup that fails or takes over 2 seconds is logged, and the visitor carries on anonymously. Without `ssh_identity`, SSH stays anonymous for everyone.
+
+Two things change for visitors once you add it:
+
+- **Scripted access.** Anonymous visitors get in through keyboard-interactive authentication with no prompts. Clients that turn that off, like `ssh -o BatchMode=yes`, are refused unless their key is linked.
+- **What you learn.** A client proves each key it tries, and your lookup sees every one, linked or not. Treat them as you would any personal data: don't store or log keys that aren't linked. Up to 31 keys are tried per connection, which covers a well-stocked SSH agent.
+
 ## Rate limits
 
 Every request already counts toward the site-wide limit (see [deploying](/guide/deploying)). A route that takes attempts, like a login or sign-up form, can have a tighter one, in posts a minute per client:

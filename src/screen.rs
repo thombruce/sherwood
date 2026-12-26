@@ -15,6 +15,9 @@ use crate::content::Content;
 pub struct ScreenContext {
     /// The site's loaded content, as HTTP routes get it.
     pub content: Arc<Content>,
+    /// Who's visiting, if their SSH key is linked (`Site::ssh_identity`):
+    /// the name the site's lookup returned. None for an anonymous visitor.
+    pub user: Option<String>,
 }
 
 type Loaded = Result<Text<'static>, String>;
@@ -42,8 +45,14 @@ where
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 // Run a screen. On an error or a timeout, log it and show a message instead.
-pub async fn load(screen: &ScreenFn, path: &str, content: Arc<Content>) -> Text<'static> {
-    let failure = match tokio::time::timeout(TIMEOUT, screen(ScreenContext { content })).await {
+pub async fn load(
+    screen: &ScreenFn,
+    path: &str,
+    content: Arc<Content>,
+    user: Option<String>,
+) -> Text<'static> {
+    let ctx = ScreenContext { content, user };
+    let failure = match tokio::time::timeout(TIMEOUT, screen(ctx)).await {
         Ok(Ok(text)) => return text,
         Ok(Err(err)) => err,
         Err(_) => format!("timed out after {}s", TIMEOUT.as_secs()),
@@ -81,7 +90,7 @@ mod tests {
             Ok::<_, String>(Text::from("too late"))
         });
         let started = tokio::time::Instant::now();
-        let text = load(&hangs, "/slow", content()).await;
+        let text = load(&hangs, "/slow", content(), None).await;
         assert_eq!(started.elapsed(), TIMEOUT, "cut off at the timeout");
         let shown: String = text.lines.iter().map(ToString::to_string).collect();
         assert!(shown.contains("can't be reached right now"), "{shown}");

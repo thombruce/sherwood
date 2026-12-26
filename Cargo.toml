@@ -38,7 +38,9 @@ ratatui = { version = "=0.30.2", features = [
     "unstable-backend-writer",
     "unstable-rendered-line-info",
 ] }
-russh = "0.62.5"
+# 0.62.7 enforces Config::max_auth_attempts, which bounds the identity
+# lookups one connection can trigger.
+russh = "0.62.7"
 tokio = { version = "1.53.1", features = ["full"] }
 # Layer/Service traits for `Site::layer`'s bounds (axum's own dependency).
 tower = { version = "0.5.3", default-features = false }
