@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.6] - 2026-12-26
+
+Rate limiting (ROADMAP.md step 6, parts 1, 2 and 4): the client's address,
+a default per-client HTTP limit, and tighter limits on chosen routes. Behind
+a proxy, set `$TRUSTED_PROXY_HEADER`, or nothing is limited.
+
 ### Added
 
 - `sherwood::ClientIp`: the client's address, as an extractor for handlers

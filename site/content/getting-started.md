@@ -9,7 +9,7 @@ Sherwood is pre-release and consumed from GitHub by tag; it isn't on crates.io y
 
 ```toml
 [dependencies]
-sherwood = { git = "https://github.com/thombruce/sherwood", tag = "v0.10.0-alpha.5" }
+sherwood = { git = "https://github.com/thombruce/sherwood", tag = "v0.10.0-alpha.6" }
 include_dir = "0.7"
 tokio = { version = "1", features = ["full"] }
 ```
