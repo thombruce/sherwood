@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::with_state(&CONTENT, state)`: a site with its own state (a pool,
+  config, clients), so `Site` is now `Site<S = ()>`. It's the router's
+  state: handlers take `State<S>` (or a part of it, via axum's `FromRef`).
+  Screens and actions get it as `ScreenContext::state`, and the SSH lookup
+  as its first argument. `Site::new` is `Site<()>`.
+- `sherwood::SiteContent`: an extractor for the site's content, for
+  handlers that render with `page()`. It dereferences to `Content`.
+
+### Changed
+
+- **Breaking:** `Site::route(path, route)` takes an axum `MethodRouter`
+  instead of a factory closure `Fn(Arc<Content>) -> MethodRouter`. To
+  migrate:
+  - `.route(p, factory)` becomes `.route(p, get(handler))` (or `.post`…),
+    with handlers as plain `async fn`s.
+  - Where a factory used its `content`, take `content: SiteContent` and
+    pass `&content` to `page()`.
+  - Where it captured shared state, make the site with
+    `Site::with_state(&CONTENT, state)` and take `State<S>`; type the site
+    as `Site<S>` wherever it's named (e.g. a `fn site() -> Site<S>`).
+  - State that belongs to one route still works: a function can build its
+    own `MethodRouter`, capturing it (`fn route() -> MethodRouter { let
+    counter = …; get(move |…| …) }`).
+- **Breaking:** `Site::ssh_identity`'s lookup takes the state first:
+  `Fn(S, SshKey)`, so an `async fn owner(pool, key)` can be passed by name.
+  `ScreenContext` gains `state` (it's `ScreenContext<S>`); screens and
+  actions read `ctx.state` instead of a captured clone.
+
 ## [0.10.0-alpha.9] - 2026-12-26
 
 Visitors can act from a terminal screen (`Site::action`), on a new key decoder

@@ -40,16 +40,17 @@ use crate::markdown;
 use crate::screen::{self, Action, ActionFn, Outcome, ScreenContext, ScreenFn};
 
 // The site's route screens, by path, shared by every connection.
-pub type Screens = Arc<Vec<(&'static str, ScreenFn)>>;
+pub type Screens<S> = Arc<Vec<(&'static str, ScreenFn<S>)>>;
 
 // The site's screen actions, by path.
-pub type Actions = Arc<Vec<(&'static str, Action, ActionFn)>>;
+pub type Actions<S> = Arc<Vec<(&'static str, Action, ActionFn<S>)>>;
 
 // What the site added to the SSH frontend beyond its content.
-pub struct Extras {
-    pub screens: Screens,
-    pub actions: Actions,
-    pub identity: Option<IdentityFn>,
+pub struct Extras<S> {
+    pub state: S,
+    pub screens: Screens<S>,
+    pub actions: Actions<S>,
+    pub identity: Option<IdentityFn<S>>,
 }
 
 // Longest line a visitor can type into an action's prompt.
@@ -58,11 +59,11 @@ const MAX_INPUT_CHARS: usize = 1000;
 // Clear the screen and home the cursor (erase display, cursor to top-left).
 const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
 
-pub async fn serve(
+pub async fn serve<S: Clone + Send + Sync + 'static>(
     addr: SocketAddr,
     host_key_pem: Option<&str>,
     content: Arc<Content>,
-    extras: Extras,
+    extras: Extras<S>,
 ) -> std::io::Result<()> {
     let config = Arc::new(config(host_key(host_key_pem)?, extras.identity.is_some()));
 
@@ -118,17 +119,18 @@ fn host_key(pem: Option<&str>) -> std::io::Result<PrivateKey> {
     )
 }
 
-struct AppServer {
+struct AppServer<S> {
     content: Arc<Content>,
-    extras: Extras,
+    extras: Extras<S>,
 }
 
-impl Server for AppServer {
-    type Handler = Conn;
+impl<S: Clone + Send + Sync + 'static> Server for AppServer<S> {
+    type Handler = Conn<S>;
 
-    fn new_client(&mut self, _peer: Option<SocketAddr>) -> Conn {
+    fn new_client(&mut self, _peer: Option<SocketAddr>) -> Conn<S> {
         Conn {
             content: self.content.clone(),
+            state: self.extras.state.clone(),
             screens: Arc::clone(&self.extras.screens),
             actions: Arc::clone(&self.extras.actions),
             identity: self.extras.identity.clone(),
@@ -148,16 +150,18 @@ impl Server for AppServer {
 // `Conn::render` drains and sends over the SSH channel after each draw.
 type Term = Terminal<CrosstermBackend<Vec<u8>>>;
 
-struct Conn {
+struct Conn<S> {
     content: Arc<Content>,
-    screens: Screens,
-    actions: Actions,
+    // The site's state, for its screens, actions and SSH lookup.
+    state: S,
+    screens: Screens<S>,
+    actions: Actions<S>,
     // Bytes to keys, carrying split sequences between reads.
     decoder: Decoder,
     // An action's prompt, while the visitor is typing into it.
     prompt: Option<Prompt>,
     // The site's key lookup, if it has one, and who it found.
-    identity: Option<IdentityFn>,
+    identity: Option<IdentityFn<S>>,
     user: Option<String>,
     // The open route screen's text, as last loaded, and when that load ended.
     route_text: Text<'static>,
@@ -285,7 +289,7 @@ impl App {
     }
 }
 
-impl Handler for Conn {
+impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
     type Error = russh::Error;
 
     // Authentication. Without `Site::ssh_identity` everyone is anonymous and
@@ -312,7 +316,7 @@ impl Handler for Conn {
         let Some(lookup) = &self.identity else {
             return Ok(Auth::Accept);
         };
-        match identity::identify(lookup, key).await {
+        match identity::identify(lookup, self.state.clone(), key).await {
             Some(name) => {
                 self.user = Some(name);
                 Ok(Auth::Accept)
@@ -455,7 +459,7 @@ impl Handler for Conn {
     }
 }
 
-impl Conn {
+impl<S: Clone + Send + Sync + 'static> Conn<S> {
     // The actions the open route screen offers this visitor, with their index
     // into `self.actions`: those on its path, minus signed-in-only ones for
     // an anonymous visitor.
@@ -518,6 +522,7 @@ impl Conn {
             return;
         };
         let ctx = ScreenContext {
+            state: self.state.clone(),
             content: Arc::clone(&self.content),
             user: self.user.clone(),
         };
@@ -531,6 +536,12 @@ impl Conn {
         }
     }
 
+    // The paths that have screens, in registration order (so an index into
+    // this is an index into `self.screens`).
+    fn screen_paths(&self) -> Vec<&'static str> {
+        self.screens.iter().map(|(path, _)| *path).collect()
+    }
+
     // Load the open route screen's text from the site.
     async fn load_route(&mut self) {
         self.app.needs_load = false;
@@ -538,8 +549,12 @@ impl Conn {
             return;
         };
         if let Some((path, screen)) = self.screens.get(idx) {
-            let (content, user) = (Arc::clone(&self.content), self.user.clone());
-            self.route_text = screen::load(screen, path, content, user).await;
+            let ctx = ScreenContext {
+                state: self.state.clone(),
+                content: Arc::clone(&self.content),
+                user: self.user.clone(),
+            };
+            self.route_text = screen::load(screen, path, ctx).await;
             self.loaded_at = Some(std::time::Instant::now());
         }
     }
@@ -602,13 +617,13 @@ impl Conn {
                 problem: prompt.problem.clone(),
             }),
         };
+        let screens = self.screen_paths();
         let Some(term) = self.term.as_mut() else {
             return Ok(());
         };
         let app = &mut self.app;
         let content = self.content.as_ref();
-        let screens = self.screens.as_slice();
-        term.draw(|f| ui(f, app, content, screens, &route))?;
+        term.draw(|f| ui(f, app, content, &screens, &route))?;
         let buf = std::mem::take(term.backend_mut().writer_mut());
         if !buf.is_empty() {
             session.data(channel, buf)?;
@@ -681,7 +696,7 @@ impl Conn {
 
     // Resolve a nav key to the doc, listing or route screen it opens.
     fn nav_key_target(&self, key: char) -> Option<Open> {
-        let screens = self.screens.as_slice();
+        let screens = &self.screen_paths();
         let idx = nav_keys(&self.content.nav, screens)
             .iter()
             .position(|k| *k == Some(key))?;
@@ -750,7 +765,7 @@ fn ui(
     frame: &mut Frame,
     app: &mut App,
     content: &Content,
-    screens: &[(&'static str, ScreenFn)],
+    screens: &[&'static str],
     route: &RouteView,
 ) {
     // Body text and footer both depend on which screen we're on.
@@ -913,14 +928,14 @@ fn assign_keys(labels: &[&str]) -> Vec<Option<char>> {
 }
 
 // The route screen registered for `path`, if any.
-fn screen_index(screens: &[(&'static str, ScreenFn)], path: &str) -> Option<usize> {
-    screens.iter().position(|(p, _)| *p == path)
+fn screen_index(screens: &[&'static str], path: &str) -> Option<usize> {
+    screens.iter().position(|p| *p == path)
 }
 
 // Nav keys, aligned with the content's nav entries. A registered route gets a
 // key only if it has a terminal screen (`Site::screen`); otherwise it stays
 // out of the footer.
-fn nav_keys(nav: &[NavLink], screens: &[(&'static str, ScreenFn)]) -> Vec<Option<char>> {
+fn nav_keys(nav: &[NavLink], screens: &[&'static str]) -> Vec<Option<char>> {
     let openable = |n: &NavLink| n.target.is_some() || screen_index(screens, &n.path).is_some();
     let labels: Vec<&str> = nav
         .iter()
@@ -940,7 +955,7 @@ fn nav_keys(nav: &[NavLink], screens: &[(&'static str, ScreenFn)]) -> Vec<Option
 }
 
 // Root-doc footer: each nav key + label, then scroll/quit.
-fn nav_footer(nav: &[NavLink], screens: &[(&'static str, ScreenFn)]) -> String {
+fn nav_footer(nav: &[NavLink], screens: &[&'static str]) -> String {
     let mut out = String::new();
     for (link, key) in nav.iter().zip(nav_keys(nav, screens)) {
         if let Some(key) = key {
@@ -956,7 +971,7 @@ fn nav_footer(nav: &[NavLink], screens: &[(&'static str, ScreenFn)]) -> String {
 }
 
 // A doc's footer: the nav at the root; otherwise back to its listing, and home.
-fn doc_footer(doc: &Doc, content: &Content, screens: &[(&'static str, ScreenFn)]) -> String {
+fn doc_footer(doc: &Doc, content: &Content, screens: &[&'static str]) -> String {
     doc.parent
         .and_then(|p| content.listings.get(p))
         .map_or_else(
@@ -1149,7 +1164,7 @@ mod tests {
     }
 
     // A screen at "/book" whose text counts its loads, or always fails.
-    fn book_screens(fail: bool) -> Screens {
+    fn book_screens(fail: bool) -> Screens<()> {
         let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         Arc::new(vec![(
             "/book",
@@ -1167,7 +1182,7 @@ mod tests {
     }
 
     // The test content plus a "Book" nav entry for the registered route /book.
-    fn conn(screens: Screens) -> Conn {
+    fn conn(screens: Screens<()>) -> Conn<()> {
         let mut c = content();
         c.nav.push(NavLink {
             label: "Book".to_owned(),
@@ -1176,6 +1191,7 @@ mod tests {
         });
         Conn {
             content: Arc::new(c),
+            state: (),
             screens,
             actions: Arc::new(Vec::new()),
             decoder: crate::input::Decoder::default(),
@@ -1206,14 +1222,14 @@ mod tests {
             .openssh()
             .to_owned();
         // The screen shows who it was opened by.
-        let screens: Screens = Arc::new(vec![(
+        let screens: Screens<()> = Arc::new(vec![(
             "/book",
             screen::boxed(|ctx: screen::ScreenContext| async move {
                 Ok::<_, String>(Text::from(ctx.user.unwrap_or_else(|| "anonymous".into())))
             }),
         )]);
         let mut c = conn(screens);
-        c.identity = Some(crate::identity::boxed(move |key: crate::SshKey| {
+        c.identity = Some(crate::identity::boxed(move |(): (), key: crate::SshKey| {
             let known = key.openssh() == linked;
             async move { Ok::<_, String>(known.then(|| "ada".to_owned())) }
         }));
@@ -1244,9 +1260,9 @@ mod tests {
     }
 
     // A real server on a free local port, run through russh with `config`.
-    async fn serve_with(
+    async fn serve_with<S: Clone + Send + Sync + 'static>(
         content: Content,
-        extras: super::Extras,
+        extras: super::Extras<S>,
     ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
         use russh::server::Server;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1264,9 +1280,11 @@ mod tests {
     }
 
     // A lookup that knows only `linked`, as ada.
-    fn knows_only(linked: &russh::keys::PublicKey) -> Result<crate::identity::IdentityFn, String> {
+    fn knows_only<S: Send + 'static>(
+        linked: &russh::keys::PublicKey,
+    ) -> Result<crate::identity::IdentityFn<S>, String> {
         let linked = crate::identity::SshKey::from_public(linked)?;
-        Ok(crate::identity::boxed(move |key: crate::SshKey| {
+        Ok(crate::identity::boxed(move |_: S, key: crate::SshKey| {
             let known = key == linked;
             async move { Ok::<_, String>(known.then(|| "ada".to_owned())) }
         }))
@@ -1277,6 +1295,7 @@ mod tests {
         linked: &russh::keys::PublicKey,
     ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
         let extras = super::Extras {
+            state: (),
             screens: Arc::new(Vec::new()),
             actions: Arc::new(Vec::new()),
             identity: Some(knows_only(linked)?),
@@ -1356,12 +1375,14 @@ mod tests {
     // character split across two packets; Enter sends it to the action.
     #[tokio::test]
     async fn signing_over_real_ssh_reaches_the_action() -> TestResult {
+        // The site's state: where signatures are recorded. The screen,
+        // the action and the lookup all get it, rather than capturing it.
+        type Log = Arc<std::sync::Mutex<Vec<String>>>;
         use russh::client;
         use russh::keys::PrivateKeyWithHashAlg;
         let ada =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
-        let signed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let record = Arc::clone(&signed);
+        let signed: Log = Arc::default();
         let mut site_content = content();
         site_content.nav.push(NavLink {
             label: "Book".to_owned(),
@@ -1369,23 +1390,29 @@ mod tests {
             target: None,
         });
         let extras = super::Extras {
-            screens: book_screens(false),
+            state: Arc::clone(&signed),
+            screens: Arc::new(vec![(
+                "/book",
+                screen::boxed(|ctx: screen::ScreenContext<Log>| async move {
+                    let count = ctx.state.lock().map_err(|e| e.to_string())?.len();
+                    Ok::<_, String>(Text::from(format!("{count} signed")))
+                }),
+            )]),
             actions: Arc::new(vec![(
                 "/book",
                 screen::Action::new('s', "sign", "Message").signed_in(),
-                screen::boxed_action(move |ctx: screen::ScreenContext, input: String| {
-                    let record = Arc::clone(&record);
-                    async move {
+                screen::boxed_action(
+                    |ctx: screen::ScreenContext<Log>, input: String| async move {
                         let by = ctx.user.unwrap_or_default();
-                        record
+                        ctx.state
                             .lock()
                             .map_err(|e| e.to_string())?
                             .push(format!("{by}: {input}"));
                         Ok::<_, String>(screen::Outcome::Done)
-                    }
-                }),
+                    },
+                ),
             )]),
-            identity: Some(knows_only(ada.public_key())?),
+            identity: Some(knows_only::<Log>(ada.public_key())?),
         };
         let addr = serve_with(site_content, extras).await?;
 
@@ -1428,7 +1455,7 @@ mod tests {
 
     // A conn with the Book screen open, offering a signed-in-only "sign"
     // action that refuses an empty message and records what it's sent.
-    async fn signing_conn(signed: Arc<std::sync::Mutex<Vec<String>>>) -> Conn {
+    async fn signing_conn(signed: Arc<std::sync::Mutex<Vec<String>>>) -> Conn<()> {
         let mut c = conn(book_screens(false));
         let record = Arc::clone(&signed);
         c.actions = Arc::new(vec![(
@@ -1564,7 +1591,7 @@ mod tests {
         let c = conn(book_screens(false));
         // Home, About, Blog take h, a, b; Book falls through to o.
         assert_eq!(
-            nav_keys(&c.content.nav, c.screens.as_slice()),
+            nav_keys(&c.content.nav, &c.screen_paths()),
             vec![Some('h'), Some('a'), Some('b'), Some('o')]
         );
         let without = conn(Arc::new(Vec::new()));
@@ -1606,8 +1633,8 @@ mod tests {
             text: c.route_text.clone(),
             ..super::RouteView::default()
         };
-        let (content, screens) = (c.content.as_ref(), c.screens.as_slice());
-        term.draw(|f| ui(f, &mut c.app, content, screens, &route))
+        let (content, screens) = (c.content.as_ref(), c.screen_paths());
+        term.draw(|f| ui(f, &mut c.app, content, &screens, &route))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(screen.contains("entries, load 0"), "{screen}");

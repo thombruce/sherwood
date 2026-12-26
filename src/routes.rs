@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use axum::{
-    Router,
-    extract::Request,
-    http::StatusCode,
+    Extension, Router,
+    extract::{FromRequestParts, Request},
+    http::{StatusCode, request::Parts},
     middleware::{Next, from_fn},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{MethodRouter, get},
@@ -21,11 +21,32 @@ use crate::layouts::Layouts;
 use crate::rate_limit::{self, Limiter};
 use crate::view;
 
-// A route registered in code, built from the loaded content (for the nav and
-// page shell). The site supplies its own; the engine adds the stylesheet. A
-// closure, so it can capture state built in the site's `main` (a DB pool,
-// config). `Fn`, not `FnOnce`: a router can be built more than once.
-pub type Factory = Box<dyn Fn(Arc<Content>) -> MethodRouter + Send + Sync>;
+/// The site's loaded content, as an extractor for route handlers.
+///
+/// Take `content: SiteContent` to render with `page()`, which needs it for the
+/// nav and title; it dereferences to `Content`. The router's state stays the
+/// site's own (`State<S>`), so axum's `FromRef` substates work as usual.
+#[derive(Clone)]
+pub struct SiteContent(pub Arc<Content>);
+
+impl std::ops::Deref for SiteContent {
+    type Target = Content;
+
+    fn deref(&self) -> &Content {
+        &self.0
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for SiteContent {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        parts.extensions.get::<Self>().cloned().ok_or_else(|| {
+            tracing::warn!("no site content: build the router with Site::router or Site::serve");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+    }
+}
 
 // A tower layer a site applies to the whole app, type-erased so `Site` can
 // hold a list of differently typed layers.
@@ -38,13 +59,13 @@ const STYLESHEET: &str = "/style.css";
 // layout names content may select. `routes` is the single source for both
 // this and `app`, so content can never claim a path the router also registers.
 pub fn registry(
-    routes: &[(&'static str, Factory)],
+    routes: &[&'static str],
     nav: &[(&'static str, &'static str, i32)],
     layouts: &Layouts,
 ) -> Registry {
     Registry {
         routes: std::iter::once(STYLESHEET)
-            .chain(routes.iter().map(|(path, _)| *path))
+            .chain(routes.iter().copied())
             .collect(),
         nav: nav.to_vec(),
         doc_layouts: layouts.doc_names(),
@@ -56,22 +77,24 @@ pub fn registry(
 // (all pre-rendered at startup), the stylesheet, the site's registered
 // routes, and a 404 fallback. Adding content needs no edit here — routes
 // derive from the content/ tree.
-// Site layers wrap every route and the fallback; `www_redirect` sits outside
-// them so a redirect skips them, request logging outside that so every
+// Site layers wrap every route and the fallback, and the content extension
+// (for `SiteContent`) wraps them, so a site's own middleware can render
+// pages too; `www_redirect` sits outside that so a redirect skips them, request logging outside that so every
 // response (redirects included) is logged at info, and client-IP resolution
 // outermost, so the log and every layer can read `ClientIp`. The site-wide
 // rate limit sits just inside the log, so refused requests are logged too, and
 // before any redirect or site layer does work for them. A route given its own
 // limit (`Site::rate_limit`) carries it on its `MethodRouter`, innermost.
-pub fn app(
+pub fn app<S: Clone + Send + Sync + 'static>(
+    state: S,
     content: &Arc<Content>,
-    registered: &[(&'static str, Factory)],
+    registered: &[(&'static str, MethodRouter<S>)],
     layers: &[Wrap],
     route_limits: &[(&'static str, Option<Limiter>)],
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<Limiter>,
 ) -> Router {
-    let mut router = Router::new();
+    let mut router: Router<S> = Router::new();
     for doc in &content.docs {
         let html = view::doc_page(doc, content);
         router = router.route(&doc.path, get(serve_html(html)));
@@ -83,7 +106,7 @@ pub fn app(
 
     router = router.route(STYLESHEET, get(assets::stylesheet));
     for (path, route) in registered {
-        let mut method_router = route(Arc::clone(content));
+        let mut method_router = route.clone();
         let limiter = route_limits
             .iter()
             .find(|(limited, _)| limited == path)
@@ -96,13 +119,19 @@ pub fn app(
     }
 
     let not_found = view::not_found(content);
-    let router = router.fallback(move || {
-        let html = not_found.clone();
-        async move { (StatusCode::NOT_FOUND, Html(html)) }
-    });
+    // The site's routes share its own state (`State<S>`).
+    let router = router
+        .fallback(move || {
+            let html = not_found.clone();
+            async move { (StatusCode::NOT_FOUND, Html(html)) }
+        })
+        .with_state(state);
+    // The content rides along as an extension, for the `SiteContent`
+    // extractor: outside the site's layers, so their middleware gets it too.
     let router = layers
         .iter()
         .fold(router, |router, wrap| wrap(router))
+        .layer(Extension(SiteContent(Arc::clone(content))))
         .layer(from_fn(www_redirect));
     let router = match rate_limiter {
         Some(limiter) => router.layer(from_fn_with_state(limiter, rate_limit::limit)),
@@ -156,7 +185,7 @@ async fn www_redirect(req: Request, next: Next) -> Response {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
-    use crate::{DocLayout, Site};
+    use crate::{DocLayout, Site, SiteContent};
     use axum::body::Body;
     use axum::http::header::HOST;
     use include_dir::{Dir, include_dir};
@@ -177,7 +206,7 @@ mod tests {
     // fixtures/shout.md selects `shout`, a layout only the site registers.
     fn test_site() -> Site {
         Site::new(&FIXTURES)
-            .route("/count", |_| get(|| async { "registered" }))
+            .route("/count", get(|| async { "registered" }))
             .nav("/count", "Count", 99)
             .layout(SHOUT)
     }
@@ -347,15 +376,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_closure_captures_site_state() -> TestResult {
-        let greeting = Arc::new(String::from("from main"));
-        let site = test_site().route("/state", move |_| {
-            let greeting = Arc::clone(&greeting);
-            get(move || async move { greeting.to_string() })
-        });
+    async fn routes_get_the_site_state_and_content() -> TestResult {
+        use axum::extract::{FromRef, State};
+        // The site's own state, with a part handlers can take on its own:
+        // FromRef works because the router's state is the site's type.
+        #[derive(Clone)]
+        struct App {
+            greeting: Arc<String>,
+        }
+        impl FromRef<App> for Arc<String> {
+            fn from_ref(app: &App) -> Self {
+                Self::clone(&app.greeting)
+            }
+        }
+        let app = App {
+            greeting: Arc::new(String::from("from main")),
+        };
+        let site = Site::with_state(&FIXTURES, app).layout(SHOUT).route(
+            "/state",
+            get(
+                |State(greeting): State<Arc<String>>, content: SiteContent| async move {
+                    format!("{greeting} on {}", content.site_name().unwrap_or_default())
+                },
+            ),
+        );
         let app = site.router(&site.load()?);
         let req = Request::builder().uri("/state").body(Body::empty())?;
-        assert_eq!(body_string(app.oneshot(req).await?).await?, "from main");
+        assert_eq!(
+            body_string(app.oneshot(req).await?).await?,
+            "from main on Test Site"
+        );
         Ok(())
     }
 
@@ -407,9 +457,10 @@ mod tests {
         use std::net::SocketAddr;
 
         let peer = MockConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4000)));
-        let site = test_site().route("/ip", |_| {
-            get(|ClientIp(ip): ClientIp| async move { ip.to_string() })
-        });
+        let site = test_site().route(
+            "/ip",
+            get(|ClientIp(ip): ClientIp| async move { ip.to_string() }),
+        );
         let content = site.load()?;
         let forged = || {
             Request::builder()
@@ -491,10 +542,11 @@ mod tests {
 
         // No site-wide limit; a public client (TEST-NET-3).
         let site = test_site()
-            .route("/form", |_| {
-                get(|| async { "form" }).post(|| async { "posted" })
-            })
-            .route("/other", |_| axum::routing::post(|| async { "other" }))
+            .route(
+                "/form",
+                get(|| async { "form" }).post(|| async { "posted" }),
+            )
+            .route("/other", axum::routing::post(|| async { "other" }))
             .rate_limit("/form", 2);
         let app = site
             .router(&site.load()?)
@@ -530,6 +582,43 @@ mod tests {
                 .body(Body::empty())?;
             let res = app.clone().oneshot(other).await?;
             assert_eq!(res.status(), StatusCode::OK, "/other");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn site_layer_middleware_gets_site_content() -> TestResult {
+        // A site's own middleware (an auth gate, say) can render a page:
+        // the content reaches it, on routes, content pages and the 404.
+        async fn gate(content: SiteContent, req: Request, next: Next) -> Response {
+            if req.uri().path() == "/locked" {
+                let body = maud::html! { h1 { "Locked" } };
+                return Html(crate::page("Locked", &body, &content)).into_response();
+            }
+            next.run(req).await
+        }
+        let site = test_site().layer(from_fn(gate));
+        let app = site.router(&site.load()?);
+        let locked = app
+            .clone()
+            .oneshot(Request::builder().uri("/locked").body(Body::empty())?)
+            .await?;
+        assert_eq!(locked.status(), StatusCode::OK);
+        assert!(
+            body_string(locked)
+                .await?
+                .contains("<title>Locked · Test Site</title>")
+        );
+        for (uri, status) in [
+            ("/about", StatusCode::OK),
+            ("/count", StatusCode::OK),
+            ("/nope", StatusCode::NOT_FOUND),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(res.status(), status, "{uri}");
         }
         Ok(())
     }

@@ -59,18 +59,18 @@ impl SshKey {
 
 type Found = Result<Option<String>, String>;
 
-// The site's lookup from a verified key to a name, boxed.
-pub type IdentityFn =
-    Arc<dyn Fn(SshKey) -> Pin<Box<dyn Future<Output = Found> + Send>> + Send + Sync>;
+// The site's lookup from its state and a verified key to a name, boxed.
+pub type IdentityFn<S> =
+    Arc<dyn Fn(S, SshKey) -> Pin<Box<dyn Future<Output = Found> + Send>> + Send + Sync>;
 
-pub fn boxed<F, Fut, E>(identify: F) -> IdentityFn
+pub fn boxed<S, F, Fut, E>(identify: F) -> IdentityFn<S>
 where
-    F: Fn(SshKey) -> Fut + Send + Sync + 'static,
+    F: Fn(S, SshKey) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Option<String>, E>> + Send + 'static,
     E: Display,
 {
-    Arc::new(move |key| {
-        let finding = identify(key);
+    Arc::new(move |state, key| {
+        let finding = identify(state, key);
         Box::pin(async move { finding.await.map_err(|err| err.to_string()) })
     })
 }
@@ -81,7 +81,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 // Who holds `key`, per the site; None if no one (or the lookup failed, which
 // is logged), so the visitor carries on anonymously.
-pub async fn identify(lookup: &IdentityFn, key: &PublicKey) -> Option<String> {
+pub async fn identify<S>(lookup: &IdentityFn<S>, state: S, key: &PublicKey) -> Option<String> {
     let key = match SshKey::from_public(key) {
         Ok(key) => key,
         Err(err) => {
@@ -90,7 +90,7 @@ pub async fn identify(lookup: &IdentityFn, key: &PublicKey) -> Option<String> {
         }
     };
     let fingerprint = key.fingerprint.clone();
-    match tokio::time::timeout(TIMEOUT, lookup(key)).await {
+    match tokio::time::timeout(TIMEOUT, lookup(state, key)).await {
         Ok(Ok(found)) => found,
         Ok(Err(err)) => {
             tracing::error!("ssh identity for {fingerprint}: {err}");

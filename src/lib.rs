@@ -8,7 +8,7 @@
 //! static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 //!
 //! Site::new(&CONTENT)
-//!     .route("/count", count::route)
+//!     .route("/count", get(count::show))
 //!     .layout(project::LAYOUT)
 //!     .serve()
 //!     .await
@@ -55,6 +55,7 @@ pub use client_ip::ClientIp;
 pub use content::Content;
 pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
+pub use routes::SiteContent;
 pub use screen::{Action, Outcome, ScreenContext};
 pub use view::page;
 // Layouts build terminal text from ratatui types; re-exported so a site uses
@@ -141,19 +142,22 @@ impl Config {
 }
 
 // A site: its content tree, and the routes and layouts it registers in code.
-pub struct Site {
+pub struct Site<S = ()> {
     content: &'static Dir<'static>,
-    routes: Vec<(&'static str, routes::Factory)>,
+    // The site's own state (`with_state`), shared by its routes, screens,
+    // actions and SSH lookup.
+    state: S,
+    routes: Vec<(&'static str, MethodRouter<S>)>,
     nav: Vec<(&'static str, &'static str, i32)>,
     // Per-route limits from `rate_limit`; None for a quota of 0 (refused at
     // load).
     route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
     // Terminal versions of registered routes, from `screen`.
-    screens: Vec<(&'static str, screen::ScreenFn)>,
+    screens: Vec<(&'static str, screen::ScreenFn<S>)>,
     // What visitors can do from screens, from `action`.
-    actions: Vec<(&'static str, Action, screen::ActionFn)>,
+    actions: Vec<(&'static str, Action, screen::ActionFn<S>)>,
     // Who holds an SSH key, from `ssh_identity`.
-    identity: Option<identity::IdentityFn>,
+    identity: Option<identity::IdentityFn<S>>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -162,10 +166,23 @@ pub struct Site {
 }
 
 impl Site {
+    // A site with no state of its own.
     #[must_use]
     pub fn new(content: &'static Dir<'static>) -> Self {
+        Self::with_state(content, ())
+    }
+}
+
+impl<S: Clone + Send + Sync + 'static> Site<S> {
+    // A site with its own state (a database pool, config, clients): the
+    // router's state, so handlers take `State<S>` (or a `FromRef` part of
+    // it), and screens, actions and the SSH lookup get it too. Cloned per
+    // request, so keep it cheap to clone: pools and `Arc`s.
+    #[must_use]
+    pub fn with_state(content: &'static Dir<'static>, state: S) -> Self {
         Self {
             content,
+            state,
             routes: Vec::new(),
             nav: Vec::new(),
             route_limits: Vec::new(),
@@ -179,16 +196,13 @@ impl Site {
         }
     }
 
-    // Register a dynamic route. Registered routes win: content at the same
-    // path is skipped with a warning. The factory may be a closure capturing
-    // the site's own state; clone it into each handler.
+    // Register a dynamic route: ordinary axum handlers, which take
+    // `State<S>` for the site's state and `SiteContent` to render a page.
+    // Registered routes win: content at the same path is skipped with a
+    // warning.
     #[must_use]
-    pub fn route(
-        mut self,
-        path: &'static str,
-        factory: impl Fn(Arc<Content>) -> MethodRouter + Send + Sync + 'static,
-    ) -> Self {
-        self.routes.push((path, Box::new(factory)));
+    pub fn route(mut self, path: &'static str, route: MethodRouter<S>) -> Self {
+        self.routes.push((path, route));
         self
     }
 
@@ -205,13 +219,13 @@ impl Site {
     // Give a registered route a terminal version, so it opens over SSH: its
     // nav entry (`nav`) gets a key, and the screen shows the text `screen`
     // returns, loaded when opened and reloaded with `r`. `screen` may capture
-    // the site's state, like a route factory. On an error (or after 10s) the
+    // the site's state via `ctx.state`. On an error (or after 10s) the
     // session logs it and shows a message instead. `path` must be registered
     // with `route` and given one screen, or `load` fails.
     #[must_use]
     pub fn screen<F, Fut, E>(mut self, path: &'static str, screen: F) -> Self
     where
-        F: Fn(ScreenContext) -> Fut + Send + Sync + 'static,
+        F: Fn(ScreenContext<S>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<ratatui::text::Text<'static>, E>> + Send + 'static,
         E: fmt::Display,
     {
@@ -232,7 +246,7 @@ impl Site {
     #[must_use]
     pub fn action<F, Fut, E>(mut self, path: &'static str, action: Action, act: F) -> Self
     where
-        F: Fn(ScreenContext, String) -> Fut + Send + Sync + 'static,
+        F: Fn(ScreenContext<S>, String) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<Outcome, E>> + Send + 'static,
         E: fmt::Display,
     {
@@ -250,7 +264,7 @@ impl Site {
     #[must_use]
     pub fn ssh_identity<F, Fut, E>(mut self, identify: F) -> Self
     where
-        F: Fn(SshKey) -> Fut + Send + Sync + 'static,
+        F: Fn(S, SshKey) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<Option<String>, E>> + Send + 'static,
         E: fmt::Display,
     {
@@ -312,7 +326,8 @@ impl Site {
         self.check_route_limits().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
         self.check_actions().map_err(Error::Content)?;
-        let registry = routes::registry(&self.routes, &self.nav, &self.layouts);
+        let paths: Vec<&'static str> = self.routes.iter().map(|(path, _)| *path).collect();
+        let registry = routes::registry(&paths, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
         Ok(Arc::new(content))
@@ -388,6 +403,7 @@ impl Site {
     // The HTTP router for loaded content.
     pub fn router(&self, content: &Arc<Content>) -> Router {
         routes::app(
+            self.state.clone(),
             content,
             &self.routes,
             &self.layers,
@@ -429,9 +445,11 @@ impl Site {
         let screens = Arc::new(self.screens.clone());
         let identity = self.identity.clone();
         let actions = Arc::new(self.actions.clone());
+        let state = self.state.clone();
         tokio::spawn(async move {
             let host_key = config.ssh_host_key.as_deref();
             let extras = ssh::Extras {
+                state,
                 screens,
                 actions,
                 identity,
@@ -634,7 +652,7 @@ mod tests {
     fn screens_need_a_registered_route_once() {
         let site = || {
             Site::new(&FIXTURES)
-                .route("/count", |_| axum::routing::get(|| async { "" }))
+                .route("/count", axum::routing::get(|| async { "" }))
                 .layout(SHOUT)
         };
         let text = |_: ScreenContext| async { Ok::<_, String>(ratatui::text::Text::from("")) };
@@ -657,7 +675,7 @@ mod tests {
     fn actions_need_a_screen_and_a_free_key() {
         let site = || {
             Site::new(&FIXTURES)
-                .route("/count", |_| axum::routing::get(|| async { "" }))
+                .route("/count", axum::routing::get(|| async { "" }))
                 .layout(SHOUT)
         };
         let text = |_: ScreenContext| async { Ok::<_, String>(ratatui::text::Text::from("")) };
@@ -699,7 +717,7 @@ mod tests {
                 .action("/count", sign.signed_in(), act)),
             "action sign on /count is signed-in only, but the site has no ssh_identity"
         );
-        let anyone = |_: SshKey| async { Ok::<_, String>(None) };
+        let anyone = |(): (), _: SshKey| async { Ok::<_, String>(None) };
         assert!(
             site()
                 .screen("/count", text)
@@ -714,7 +732,7 @@ mod tests {
     fn route_rate_limits_need_a_registered_route_once_and_a_quota() {
         let site = || {
             Site::new(&FIXTURES)
-                .route("/count", |_| axum::routing::get(|| async { "" }))
+                .route("/count", axum::routing::get(|| async { "" }))
                 .layout(SHOUT)
         };
         let err = |site: Site| match site.load() {
@@ -766,7 +784,7 @@ mod tests {
     #[test]
     fn export_refuses_registered_routes() {
         let site = Site::new(&FIXTURES)
-            .route("/count", |_| axum::routing::get(|| async { "" }))
+            .route("/count", axum::routing::get(|| async { "" }))
             .layout(SHOUT);
         let dir = std::env::temp_dir().join("sherwood-export-refused");
         assert!(matches!(

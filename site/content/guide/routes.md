@@ -6,21 +6,17 @@ order: 2
 
 A route registered in code serves anything content can't: forms, counters, API endpoints. It takes precedence over content at the same path (that content is skipped with a warning). Registering a path twice, or `/style.css` (the engine's), fails at load.
 
-A route is a function (or closure) from the loaded content to an Axum `MethodRouter`:
+A route is an ordinary Axum `MethodRouter`. A handler that renders a page takes the site's content with the `SiteContent` extractor:
 
 ```rust
-use std::sync::Arc;
-use axum::routing::{MethodRouter, get};
-use sherwood::{Content, page};
+use axum::{response::Html, routing::get};
+use sherwood::{SiteContent, page};
 
-fn hello(content: Arc<Content>) -> MethodRouter {
-    get(move || {
-        let html = page("Hello", &maud::html! { h1 { "Hello" } }, &content);
-        async move { axum::response::Html(html) }
-    })
+async fn hello(content: SiteContent) -> Html<String> {
+    Html(page("Hello", &maud::html! { h1 { "Hello" } }, &content))
 }
 
-Site::new(&CONTENT).route("/hello", hello)
+Site::new(&CONTENT).route("/hello", get(hello))
 ```
 
 `page` wraps a body in the same frame as every other page: head, stylesheet, and nav. Add `axum` and `maud` to your dependencies to write routes.
@@ -28,20 +24,24 @@ Site::new(&CONTENT).route("/hello", hello)
 To list a route in the nav, give it a label and an `order`; it sorts among content's `nav`/`order` entries:
 
 ```rust
-Site::new(&CONTENT).route("/hello", hello).nav("/hello", "Hello", 2)
+Site::new(&CONTENT).route("/hello", get(hello)).nav("/hello", "Hello", 2)
 ```
 
 The path must be a registered route with no other nav entry, or the site fails to load. Over SSH the entry appears only if the route has a terminal version (see [Over SSH](#over-ssh)).
 
-A route can be a closure, so it can use state built in your `main`: a database pool, a client, config. Clone it into each handler:
+For state built in your `main` (a database pool, a client, config), make the site with `Site::with_state`. It's the router's state, so handlers take it with Axum's `State`, and screens, actions and the SSH lookup get it too, with no cloning into closures:
 
 ```rust
 let pool = connect().await?;
-Site::new(&CONTENT).route("/guests", move |content| {
-    let pool = pool.clone();
-    get(move || guests(pool.clone(), Arc::clone(&content)))
-})
+Site::with_state(&CONTENT, pool)
+    .route("/guests", get(guests))
+
+async fn guests(State(pool): State<SqlitePool>, content: SiteContent) -> Html<String> {
+    // query with `pool`, render with page(…, &content)
+}
 ```
+
+The state is cloned for each request, so keep it cheap to clone: a pool, or your own struct of `Arc`s deriving `Clone`. With a struct, Axum's `FromRef` lets a handler take just the part it needs (`State<SqlitePool>` out of an `App`), as in any Axum app. `Site::new` is a site with `()` for state.
 
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
 
@@ -65,10 +65,9 @@ Over SSH, the route's nav entry then gets a key. Its screen loads when opened, a
 A visitor's SSH key can say who they are. `Site::ssh_identity` takes an async function from the key they proved they hold (`sherwood::SshKey`) to the name your site knows them by, or `None`; screens receive it as `ScreenContext::user`:
 
 ```rust
-let (lookup_pool, screen_pool) = (pool.clone(), pool.clone());
-Site::new(&CONTENT)
-    .ssh_identity(move |key| owner(lookup_pool.clone(), key)) // look up key.openssh()
-    .screen("/book", move |ctx| book(screen_pool.clone(), ctx.user))
+Site::with_state(&CONTENT, pool)
+    .ssh_identity(owner) // async fn owner(pool, key): look up key.openssh()
+    .screen("/book", |ctx| book(ctx.state, ctx.user))
 ```
 
 Store keys as `SshKey::parse` gives them (`key.openssh()`: the algorithm and key, without the comment), which is also how the lookup receives them, so a pasted `.pub` line matches. Sherwood stores nothing itself.
@@ -87,18 +86,15 @@ A screen can offer actions: a key in its footer that opens a one-line prompt. Wh
 ```rust
 use sherwood::{Action, Outcome};
 
-let (screen_pool, sign_pool) = (pool.clone(), pool.clone());
-Site::new(&CONTENT)
-    .screen("/book", move |ctx| book(screen_pool.clone(), ctx.user))
-    .action("/book", Action::new('s', "sign", "Message").signed_in(), move |ctx, input| {
-        let pool = sign_pool.clone();
-        async move {
-            if input.trim().is_empty() {
-                return Ok::<_, sqlx::Error>(Outcome::Rejected("Add a message.".into()));
-            }
-            save(&pool, ctx.user, &input).await?;
-            Ok(Outcome::Done)
+Site::with_state(&CONTENT, pool)
+    .ssh_identity(owner) // signed-in actions need one
+    .screen("/book", |ctx| book(ctx.state, ctx.user))
+    .action("/book", Action::new('s', "sign", "Message").signed_in(), |ctx, input| async move {
+        if input.trim().is_empty() {
+            return Ok::<_, sqlx::Error>(Outcome::Rejected("Add a message.".into()));
         }
+        save(&ctx.state, ctx.user, &input).await?;
+        Ok(Outcome::Done)
     })
 ```
 
