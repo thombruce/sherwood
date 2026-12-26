@@ -1,0 +1,53 @@
+//! Terminal versions of registered routes, for the SSH frontend.
+
+use std::fmt::Display;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ratatui::text::Text;
+
+use crate::content::Content;
+
+/// What a route's terminal screen is given when it's opened or refreshed.
+#[non_exhaustive]
+pub struct ScreenContext {
+    /// The site's loaded content, as HTTP routes get it.
+    pub content: Arc<Content>,
+}
+
+type Loaded = Result<Text<'static>, String>;
+
+// A registered screen: an async function from the context to its text, with
+// the site's error type already turned into a message.
+pub type ScreenFn =
+    Arc<dyn Fn(ScreenContext) -> Pin<Box<dyn Future<Output = Loaded> + Send>> + Send + Sync>;
+
+// Box a site's screen function.
+pub fn boxed<F, Fut, E>(screen: F) -> ScreenFn
+where
+    F: Fn(ScreenContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Text<'static>, E>> + Send + 'static,
+    E: Display,
+{
+    Arc::new(move |ctx| {
+        let loading = screen(ctx);
+        Box::pin(async move { loading.await.map_err(|err| err.to_string()) })
+    })
+}
+
+// Longest a screen may take to load before the session shows an error, so a
+// hung query can't freeze a terminal.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+// Run a screen. On an error or a timeout, log it and show a message instead.
+pub async fn load(screen: &ScreenFn, path: &str, content: Arc<Content>) -> Text<'static> {
+    let failure = match tokio::time::timeout(TIMEOUT, screen(ScreenContext { content })).await {
+        Ok(Ok(text)) => return text,
+        Ok(Err(err)) => err,
+        Err(_) => format!("timed out after {}s", TIMEOUT.as_secs()),
+    };
+    tracing::error!("screen {path}: {failure}");
+    Text::from("This page can't be reached right now. Press r to try again.")
+}

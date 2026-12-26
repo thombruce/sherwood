@@ -136,15 +136,23 @@ below and in Findings.
 
 ### 5. Dynamic pages over SSH
 
-The hardest design problem; to be solved against a real app, not in advance.
-Candidates:
+✅ Read-only, decided against the guestbook (stage 4).
 
-- Routes return a neutral view model (Markdown, or a small node tree) that both
-  the HTML and TUI renderers consume.
-- Routes optionally register a ratatui screen alongside their HTTP handler.
+`Site::screen(path, f)` registers a terminal version beside a route: an async
+function from a `ScreenContext` (non-exhaustive; `content` for now, room for
+the signed-in user in stage 5) to ratatui `Text`, capturing site state like a
+route factory. The route's nav entry gets an SSH key; the screen loads when
+opened, `r` reloads, `h` goes home. An error or a 10s timeout is logged and
+shown as a message. The TUI finds a route's screen by path, so `NavLink` and
+`Target` didn't change.
 
-Either way, route nav entries (`Site::nav`) then get SSH nav keys: today
-`NavLink::target` is `None` for a route and the TUI skips it.
+Chosen over a neutral view model (a route returning Markdown for both
+frontends): pages like `/book` carry forms, which Markdown can't express, so
+the model would only have served read-only pages. A separate screen mirrors
+layouts (HTML and terminal versions side by side, as ratatui `Text`), and
+keeps forms on the web.
+
+Still open: input in the terminal (signing the book over SSH, stage 5).
 
 ### 6. Rate limiting
 

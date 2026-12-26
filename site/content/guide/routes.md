@@ -31,7 +31,7 @@ To list a route in the nav, give it a label and an `order`; it sorts among conte
 Site::new(&CONTENT).route("/hello", hello).nav("/hello", "Hello", 2)
 ```
 
-The path must be a registered route with no other nav entry, or the site fails to load. Routes don't render over SSH yet, so their nav entries appear on the web only.
+The path must be a registered route with no other nav entry, or the site fails to load. Over SSH the entry appears only if the route has a terminal version (see [Over SSH](#over-ssh)).
 
 A route can be a closure, so it can use state built in your `main`: a database pool, a client, config. Clone it into each handler:
 
@@ -44,6 +44,21 @@ Site::new(&CONTENT).route("/guests", move |content| {
 ```
 
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
+
+## Over SSH
+
+A route serves the web only, unless you give it a terminal version. `Site::screen` registers an async function that returns the page as [ratatui](https://ratatui.rs) `Text`, using `sherwood::ratatui` so versions match:
+
+```rust
+use sherwood::ratatui::text::Text;
+
+Site::new(&CONTENT)
+    .route("/hello", hello)
+    .screen("/hello", |_ctx| async { Ok::<_, String>(Text::from("Hello")) })
+    .nav("/hello", "Hello", 2)
+```
+
+Over SSH, the route's nav entry then gets a key. Its screen loads when opened, and `r` reloads it. The function can capture your own state (a database pool) like a route, and receives a `ScreenContext` with the site's `content`. If it returns an error, or takes longer than 10 seconds, the error is logged and the visitor sees a short message instead. Forms stay on the web: a screen is read-only. The path must be a registered route given one screen, or the site fails to load.
 
 ## Rate limits
 

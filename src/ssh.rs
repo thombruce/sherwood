@@ -6,6 +6,8 @@
 //!   through). Nested docs show `b` back to their listing, `h` home.
 //! - **Listing** — a directory's paginated entries (10/page); digits `1`-`9`/`0`
 //!   open an entry (doc or subdirectory), `>`/`<` page, `b` up, `h` home.
+//! - **Route** — a registered route's terminal version (`Site::screen`),
+//!   reached by its nav key and loaded when opened; `r` reloads, `h` home.
 //!
 //! Nav and lists derive from the discovered content, so adding content needs
 //! no change here. Rendered by ratatui through a `CrosstermBackend`
@@ -32,6 +34,10 @@ use russh::{Channel, ChannelId, Pty};
 use crate::content::{Content, Doc, Listing, NavLink, Target};
 use crate::layouts;
 use crate::markdown;
+use crate::screen::{self, ScreenFn};
+
+// The site's route screens, by path, shared by every connection.
+pub type Screens = Arc<Vec<(&'static str, ScreenFn)>>;
 
 // Clear the screen and home the cursor (erase display, cursor to top-left).
 const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
@@ -40,6 +46,7 @@ pub async fn serve(
     addr: SocketAddr,
     host_key_pem: Option<&str>,
     content: Arc<Content>,
+    screens: Screens,
 ) -> std::io::Result<()> {
     let config = Arc::new(Config {
         keys: vec![host_key(host_key_pem)?],
@@ -49,7 +56,7 @@ pub async fn serve(
     // Bind first so "listening" is only logged once it's true.
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("ssh listening on {addr}");
-    let mut server = AppServer { content };
+    let mut server = AppServer { content, screens };
     server.run_on_socket(config, &listener).await
 }
 
@@ -69,6 +76,7 @@ fn host_key(pem: Option<&str>) -> std::io::Result<PrivateKey> {
 
 struct AppServer {
     content: Arc<Content>,
+    screens: Screens,
 }
 
 impl Server for AppServer {
@@ -77,6 +85,8 @@ impl Server for AppServer {
     fn new_client(&mut self, _peer: Option<SocketAddr>) -> Conn {
         Conn {
             content: self.content.clone(),
+            screens: Arc::clone(&self.screens),
+            route_text: Text::default(),
             size: (80, 24),
             term: None,
             app: App::new(self.content.home.unwrap_or(0)),
@@ -90,6 +100,9 @@ type Term = Terminal<CrosstermBackend<Vec<u8>>>;
 
 struct Conn {
     content: Arc<Content>,
+    screens: Screens,
+    // The open route screen's text, as last loaded.
+    route_text: Text<'static>,
     size: (u16, u16),
     term: Option<Term>,
     app: App,
@@ -99,12 +112,20 @@ struct Conn {
 const PAGE_SIZE: usize = 10;
 
 // Which screen the session is showing, as an index into content.docs /
-// content.listings; a listing's current page is App.list_page, which belongs
-// to listing App.list_of.
+// content.listings / the route screens; a listing's current page is
+// App.list_page, which belongs to listing App.list_of.
 #[derive(Clone, Copy)]
 enum Screen {
     Doc(usize),
     Listing(usize),
+    Route(usize),
+}
+
+// What a root nav key opens.
+#[derive(Clone, Copy)]
+enum Open {
+    Content(Target),
+    Route(usize),
 }
 
 // UI state, kept separate from the SSH plumbing so its navigation logic is
@@ -118,6 +139,8 @@ struct App {
     scroll: u16,
     content_h: u16,
     content_lines: u16,
+    // A route screen to (re)load before the next draw.
+    needs_load: bool,
 }
 
 impl App {
@@ -130,7 +153,15 @@ impl App {
             scroll: 0,
             content_h: 0,
             content_lines: 0,
+            needs_load: false,
         }
+    }
+
+    // Open a route screen; its text loads before the next draw.
+    const fn open_route(&mut self, idx: usize) {
+        self.screen = Screen::Route(idx);
+        self.scroll = 0;
+        self.needs_load = true;
     }
 
     // Open a doc, or enter a listing fresh at its first page.
@@ -321,6 +352,11 @@ impl Handler for Conn {
                 }
             }
         }
+        if self.app.needs_load {
+            self.app.needs_load = false;
+            self.load_route().await;
+            dirty = true;
+        }
         if dirty {
             self.render(channel, session)?;
         }
@@ -329,6 +365,16 @@ impl Handler for Conn {
 }
 
 impl Conn {
+    // Load the open route screen's text from the site.
+    async fn load_route(&mut self) {
+        let Screen::Route(idx) = self.app.screen else {
+            return;
+        };
+        if let Some((path, screen)) = self.screens.get(idx) {
+            self.route_text = screen::load(screen, path, Arc::clone(&self.content)).await;
+        }
+    }
+
     // Create the terminal on first use, sized to the PTY. A Fixed viewport uses
     // our size directly and never queries the (server-side) tty for dimensions.
     fn ensure_term(&mut self) -> Result<(), russh::Error> {
@@ -360,7 +406,8 @@ impl Conn {
         };
         let app = &mut self.app;
         let content = self.content.as_ref();
-        term.draw(|f| ui(f, app, content))?;
+        let (screens, route_text) = (self.screens.as_slice(), &self.route_text);
+        term.draw(|f| ui(f, app, content, screens, route_text))?;
         let buf = std::mem::take(term.backend_mut().writer_mut());
         if !buf.is_empty() {
             session.data(channel, buf)?;
@@ -381,9 +428,10 @@ impl Conn {
                     // 'b' or Esc returns to the doc's listing; 'h' goes home.
                     (b'b' | 0x1b, Some(p)) => self.app.back_to_listing(p),
                     (b'h', Some(_)) => self.app.go_home(),
-                    // At the root, a nav key jumps to its doc or listing.
+                    // At the root, a nav key jumps to its doc, listing or route.
                     (_, None) => match self.nav_key_target(char::from(b).to_ascii_lowercase()) {
-                        Some(target) => self.app.open(target),
+                        Some(Open::Content(target)) => self.app.open(target),
+                        Some(Open::Route(idx)) => self.app.open_route(idx),
                         None => return false,
                     },
                     _ => return false,
@@ -419,16 +467,27 @@ impl Conn {
                     }
                 }
             }
+            // A route screen: reload, or back home (it's reached from the root).
+            Screen::Route(_) => match b {
+                b' ' => self.app.scroll_down(step),
+                b'r' => self.app.needs_load = true,
+                b'h' | b'b' | 0x1b => self.app.go_home(),
+                _ => return false,
+            },
         }
         true
     }
 
-    // Resolve a nav key to the doc or listing it opens.
-    fn nav_key_target(&self, key: char) -> Option<Target> {
-        let idx = nav_keys(&self.content.nav)
+    // Resolve a nav key to the doc, listing or route screen it opens.
+    fn nav_key_target(&self, key: char) -> Option<Open> {
+        let screens = self.screens.as_slice();
+        let idx = nav_keys(&self.content.nav, screens)
             .iter()
             .position(|k| *k == Some(key))?;
-        self.content.nav.get(idx).and_then(|n| n.target)
+        let link = self.content.nav.get(idx)?;
+        link.target
+            .map(Open::Content)
+            .or_else(|| screen_index(screens, &link.path).map(Open::Route))
     }
 }
 
@@ -471,12 +530,27 @@ const CONTENT_WIDTH: u16 = 80;
 // Max footer height; past this the footer clips rather than squeeze the body.
 const MAX_FOOTER_LINES: u16 = 3;
 
-fn ui(frame: &mut Frame, app: &mut App, content: &Content) {
+fn ui(
+    frame: &mut Frame,
+    app: &mut App,
+    content: &Content,
+    screens: &[(&'static str, ScreenFn)],
+    route_text: &Text<'static>,
+) {
     // Body text and footer both depend on which screen we're on.
     let (text, foot_text) = match app.screen {
         Screen::Doc(idx) => content.docs.get(idx).map_or_else(
-            || (Text::default(), nav_footer(&content.nav)),
-            |doc| (layouts::doc_text(doc, content), doc_footer(doc, content)),
+            || (Text::default(), nav_footer(&content.nav, screens)),
+            |doc| {
+                (
+                    layouts::doc_text(doc, content),
+                    doc_footer(doc, content, screens),
+                )
+            },
+        ),
+        Screen::Route(_) => (
+            route_text.clone(),
+            "[r] refresh  [h] home  [space] scroll  [q] quit".to_owned(),
         ),
         Screen::Listing(idx) => content
             .listings
@@ -541,25 +615,37 @@ fn assign_keys(labels: &[&str]) -> Vec<Option<char>> {
         .collect()
 }
 
-// Nav keys, aligned with the content's nav entries. A registered route has no
-// terminal screen (ROADMAP.md step 5), so it gets no key and stays out of the
-// footer.
-fn nav_keys(nav: &[NavLink]) -> Vec<Option<char>> {
+// The route screen registered for `path`, if any.
+fn screen_index(screens: &[(&'static str, ScreenFn)], path: &str) -> Option<usize> {
+    screens.iter().position(|(p, _)| *p == path)
+}
+
+// Nav keys, aligned with the content's nav entries. A registered route gets a
+// key only if it has a terminal screen (`Site::screen`); otherwise it stays
+// out of the footer.
+fn nav_keys(nav: &[NavLink], screens: &[(&'static str, ScreenFn)]) -> Vec<Option<char>> {
+    let openable = |n: &NavLink| n.target.is_some() || screen_index(screens, &n.path).is_some();
     let labels: Vec<&str> = nav
         .iter()
-        .filter(|n| n.target.is_some())
+        .filter(|n| openable(n))
         .map(|n| n.label.as_str())
         .collect();
     let mut keys = assign_keys(&labels).into_iter();
     nav.iter()
-        .map(|n| n.target.and_then(|_| keys.next().flatten()))
+        .map(|n| {
+            if openable(n) {
+                keys.next().flatten()
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
 // Root-doc footer: each nav key + label, then scroll/quit.
-fn nav_footer(nav: &[NavLink]) -> String {
+fn nav_footer(nav: &[NavLink], screens: &[(&'static str, ScreenFn)]) -> String {
     let mut out = String::new();
-    for (link, key) in nav.iter().zip(nav_keys(nav)) {
+    for (link, key) in nav.iter().zip(nav_keys(nav, screens)) {
         if let Some(key) = key {
             out.push('[');
             out.push(key);
@@ -573,11 +659,11 @@ fn nav_footer(nav: &[NavLink]) -> String {
 }
 
 // A doc's footer: the nav at the root; otherwise back to its listing, and home.
-fn doc_footer(doc: &Doc, content: &Content) -> String {
+fn doc_footer(doc: &Doc, content: &Content, screens: &[(&'static str, ScreenFn)]) -> String {
     doc.parent
         .and_then(|p| content.listings.get(p))
         .map_or_else(
-            || nav_footer(&content.nav),
+            || nav_footer(&content.nav, screens),
             |listing| {
                 format!(
                     "[b] {}  [h] home  [space] scroll  [q] quit",
@@ -654,13 +740,15 @@ fn listing_footer(listing: &Listing, list_page: usize) -> String {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::{
-        App, CLEAR, Content, Doc, Listing, NavLink, Screen, Target, csi_end, digit_offset, dim,
-        listing_footer, listing_text, nav_footer, nav_keys, ui,
+        App, CLEAR, Conn, Content, Doc, Listing, NavLink, Screen, Screens, Target, Text, csi_end,
+        digit_offset, dim, listing_footer, listing_text, nav_footer, nav_keys, ui,
     };
     use crate::content::Entry;
     use crate::layouts::doc_text;
+    use crate::screen;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use std::sync::Arc;
 
     fn doc(title: &str, body: &str, date: Option<&str>, parent: Option<usize>) -> Doc {
         Doc {
@@ -749,7 +837,7 @@ mod tests {
     #[test]
     fn nav_footer_lists_keys() {
         assert_eq!(
-            nav_footer(&nav(&["Home", "About", "Blog"])),
+            nav_footer(&nav(&["Home", "About", "Blog"]), &[]),
             "[h] home  [a] about  [b] blog  [space] scroll  [q] quit"
         );
     }
@@ -758,9 +846,84 @@ mod tests {
     fn nav_keys_resolve_collisions() {
         // Colophon takes 'c'; Contact falls through to 'o'; Code to 'd'.
         assert_eq!(
-            nav_keys(&nav(&["Colophon", "Contact", "Code"])),
+            nav_keys(&nav(&["Colophon", "Contact", "Code"]), &[]),
             vec![Some('c'), Some('o'), Some('d')]
         );
+    }
+
+    // A screen at "/book" whose text counts its loads, or always fails.
+    fn book_screens(fail: bool) -> Screens {
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Arc::new(vec![(
+            "/book",
+            screen::boxed(move |_| {
+                let n = loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async move {
+                    if fail {
+                        Err("database is down")
+                    } else {
+                        Ok(Text::from(format!("entries, load {n}")))
+                    }
+                }
+            }),
+        )])
+    }
+
+    // The test content plus a "Book" nav entry for the registered route /book.
+    fn conn(screens: Screens) -> Conn {
+        let mut c = content();
+        c.nav.push(NavLink {
+            label: "Book".to_owned(),
+            path: "/book".to_owned(),
+            target: None,
+        });
+        Conn {
+            content: Arc::new(c),
+            screens,
+            route_text: Text::default(),
+            size: (80, 24),
+            term: None,
+            app: App::new(0),
+        }
+    }
+
+    #[test]
+    fn a_route_with_a_screen_gets_a_nav_key() {
+        let c = conn(book_screens(false));
+        // Home, About, Blog take h, a, b; Book falls through to o.
+        assert_eq!(
+            nav_keys(&c.content.nav, c.screens.as_slice()),
+            vec![Some('h'), Some('a'), Some('b'), Some('o')]
+        );
+        let without = conn(Arc::new(Vec::new()));
+        assert_eq!(nav_keys(&without.content.nav, &[]).last(), Some(&None));
+    }
+
+    #[tokio::test]
+    async fn a_route_screen_opens_from_the_nav_and_reloads() {
+        let mut c = conn(book_screens(false));
+        assert!(c.handle_key(b'o'), "Book's key");
+        assert!(matches!(c.app.screen, Screen::Route(0)));
+        assert!(c.app.needs_load);
+        c.load_route().await;
+        assert_eq!(c.route_text, Text::from("entries, load 0"));
+
+        assert!(c.handle_key(b'r'));
+        assert!(c.app.needs_load, "r asks for a reload");
+        c.load_route().await;
+        assert_eq!(c.route_text, Text::from("entries, load 1"));
+
+        assert!(c.handle_key(b'h'));
+        assert!(matches!(c.app.screen, Screen::Doc(0)), "h goes home");
+    }
+
+    #[tokio::test]
+    async fn a_failing_route_screen_shows_a_message() {
+        let mut c = conn(book_screens(true));
+        c.handle_key(b'o');
+        c.load_route().await;
+        let shown: String = c.route_text.lines.iter().map(ToString::to_string).collect();
+        assert!(shown.contains("can't be reached right now"), "{shown}");
     }
 
     #[test]
@@ -771,9 +934,9 @@ mod tests {
         if let Some(book) = links.get_mut(1) {
             book.target = None;
         }
-        assert_eq!(nav_keys(&links), vec![Some('h'), None, Some('b')]);
+        assert_eq!(nav_keys(&links, &[]), vec![Some('h'), None, Some('b')]);
         assert_eq!(
-            nav_footer(&links),
+            nav_footer(&links, &[]),
             "[h] home  [b] blog  [space] scroll  [q] quit"
         );
     }
@@ -937,7 +1100,7 @@ mod tests {
                 app.screen = screen;
                 // TestBackend is infallible, so `match e {}` discharges the Result.
                 let mut term = Terminal::new(TestBackend::new(w, h)).unwrap_or_else(|e| match e {});
-                term.draw(|f| ui(f, &mut app, &c))
+                term.draw(|f| ui(f, &mut app, &c, &[], &Text::default()))
                     .unwrap_or_else(|e| match e {});
             }
         }
@@ -956,7 +1119,7 @@ mod tests {
         };
         let mut app = App::new(0);
         let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap_or_else(|e| match e {});
-        term.draw(|f| ui(f, &mut app, &c))
+        term.draw(|f| ui(f, &mut app, &c, &[], &Text::default()))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(
@@ -990,7 +1153,7 @@ mod tests {
         )?;
         term.hide_cursor()?;
         term.backend_mut().writer_mut().extend_from_slice(CLEAR);
-        term.draw(|f| ui(f, &mut app, &c))?;
+        term.draw(|f| ui(f, &mut app, &c, &[], &Text::default()))?;
 
         // Note: ratatui's cell-diff skips space cells matching the empty
         // baseline, so a cursor move can split "Post 0" in the raw ANSI —
