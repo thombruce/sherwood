@@ -6,14 +6,14 @@ order: 2
 
 A route registered in code serves anything content can't: forms, counters, API endpoints. It takes precedence over content at the same path (that content is skipped with a warning). Registering a path twice, or `/style.css` (the engine's), fails at load.
 
-A route is an ordinary Axum `MethodRouter`. Its handlers get the site's content (and state, below) through `State<Ctx>`:
+A route is an ordinary Axum `MethodRouter`. A handler that renders a page takes the site's content with the `SiteContent` extractor:
 
 ```rust
-use axum::{extract::State, response::Html, routing::get};
-use sherwood::{Ctx, page};
+use axum::{response::Html, routing::get};
+use sherwood::{SiteContent, page};
 
-async fn hello(State(ctx): State<Ctx>) -> Html<String> {
-    Html(page("Hello", &maud::html! { h1 { "Hello" } }, &ctx.content))
+async fn hello(content: SiteContent) -> Html<String> {
+    Html(page("Hello", &maud::html! { h1 { "Hello" } }, &content))
 }
 
 Site::new(&CONTENT).route("/hello", get(hello))
@@ -29,19 +29,19 @@ Site::new(&CONTENT).route("/hello", get(hello)).nav("/hello", "Hello", 2)
 
 The path must be a registered route with no other nav entry, or the site fails to load. Over SSH the entry appears only if the route has a terminal version (see [Over SSH](#over-ssh)).
 
-For state built in your `main` (a database pool, a client, config), make the site with `Site::with_state`. Every handler, screen, action and SSH lookup then gets it, with no cloning into closures:
+For state built in your `main` (a database pool, a client, config), make the site with `Site::with_state`. It's the router's state, so handlers take it with Axum's `State`, and screens, actions and the SSH lookup get it too, with no cloning into closures:
 
 ```rust
 let pool = connect().await?;
 Site::with_state(&CONTENT, pool)
     .route("/guests", get(guests))
 
-async fn guests(State(ctx): State<Ctx<SqlitePool>>) -> Html<String> {
-    // ctx.state is the pool; ctx.content is the site's content
+async fn guests(State(pool): State<SqlitePool>, content: SiteContent) -> Html<String> {
+    // query with `pool`, render with page(…, &content)
 }
 ```
 
-The state is cloned for each request, so keep it cheap to clone: a pool, or your own struct of `Arc`s deriving `Clone`. `Site::new` is a site with `()` for state.
+The state is cloned for each request, so keep it cheap to clone: a pool, or your own struct of `Arc`s deriving `Clone`. With a struct, Axum's `FromRef` lets a handler take just the part it needs (`State<SqlitePool>` out of an `App`), as in any Axum app. `Site::new` is a site with `()` for state.
 
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
 

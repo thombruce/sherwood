@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use axum::{
-    Router,
-    extract::Request,
-    http::StatusCode,
+    Extension, Router,
+    extract::{FromRequestParts, Request},
+    http::{StatusCode, request::Parts},
     middleware::{Next, from_fn},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{MethodRouter, get},
@@ -21,13 +21,31 @@ use crate::layouts::Layouts;
 use crate::rate_limit::{self, Limiter};
 use crate::view;
 
-/// What a site's HTTP handlers get through axum's `State` extractor: the
-/// site's own state (`Site::with_state`; `()` without one) and its loaded
-/// content, for `page()` and the nav.
+/// The site's loaded content, as an extractor for route handlers.
+///
+/// Take `content: SiteContent` to render with `page()`, which needs it for the
+/// nav and title; it dereferences to `Content`. The router's state stays the
+/// site's own (`State<S>`), so axum's `FromRef` substates work as usual.
 #[derive(Clone)]
-pub struct Ctx<S = ()> {
-    pub state: S,
-    pub content: Arc<Content>,
+pub struct SiteContent(pub Arc<Content>);
+
+impl std::ops::Deref for SiteContent {
+    type Target = Content;
+
+    fn deref(&self) -> &Content {
+        &self.0
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for SiteContent {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        parts.extensions.get::<Self>().cloned().ok_or_else(|| {
+            tracing::warn!("no site content: build the router with Site::router or Site::serve");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+    }
 }
 
 // A tower layer a site applies to the whole app, type-erased so `Site` can
@@ -69,13 +87,13 @@ pub fn registry(
 pub fn app<S: Clone + Send + Sync + 'static>(
     state: S,
     content: &Arc<Content>,
-    registered: &[(&'static str, MethodRouter<Ctx<S>>)],
+    registered: &[(&'static str, MethodRouter<S>)],
     layers: &[Wrap],
     route_limits: &[(&'static str, Option<Limiter>)],
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<Limiter>,
 ) -> Router {
-    let mut router: Router<Ctx<S>> = Router::new();
+    let mut router: Router<S> = Router::new();
     for doc in &content.docs {
         let html = view::doc_page(doc, content);
         router = router.route(&doc.path, get(serve_html(html)));
@@ -100,17 +118,15 @@ pub fn app<S: Clone + Send + Sync + 'static>(
     }
 
     let not_found = view::not_found(content);
-    // Every route (content, stylesheet, the site's) shares one state, so
-    // handlers take `State<Ctx<S>>`.
+    // The site's routes share its own state (`State<S>`); the content rides
+    // along as an extension, for the `SiteContent` extractor.
     let router = router
         .fallback(move || {
             let html = not_found.clone();
             async move { (StatusCode::NOT_FOUND, Html(html)) }
         })
-        .with_state(Ctx {
-            state,
-            content: Arc::clone(content),
-        });
+        .layer(Extension(SiteContent(Arc::clone(content))))
+        .with_state(state);
     let router = layers
         .iter()
         .fold(router, |router, wrap| wrap(router))
@@ -167,7 +183,7 @@ async fn www_redirect(req: Request, next: Next) -> Response {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
-    use crate::{Ctx, DocLayout, Site};
+    use crate::{DocLayout, Site, SiteContent};
     use axum::body::Body;
     use axum::http::header::HOST;
     use include_dir::{Dir, include_dir};
@@ -359,17 +375,28 @@ mod tests {
 
     #[tokio::test]
     async fn routes_get_the_site_state_and_content() -> TestResult {
-        use axum::extract::State;
-        let greeting = Arc::new(String::from("from main"));
-        let site = Site::with_state(&FIXTURES, greeting).layout(SHOUT).route(
+        use axum::extract::{FromRef, State};
+        // The site's own state, with a part handlers can take on its own:
+        // FromRef works because the router's state is the site's type.
+        #[derive(Clone)]
+        struct App {
+            greeting: Arc<String>,
+        }
+        impl FromRef<App> for Arc<String> {
+            fn from_ref(app: &App) -> Self {
+                Self::clone(&app.greeting)
+            }
+        }
+        let app = App {
+            greeting: Arc::new(String::from("from main")),
+        };
+        let site = Site::with_state(&FIXTURES, app).layout(SHOUT).route(
             "/state",
-            get(|State(ctx): State<Ctx<Arc<String>>>| async move {
-                format!(
-                    "{} on {}",
-                    ctx.state,
-                    ctx.content.site_name().unwrap_or_default()
-                )
-            }),
+            get(
+                |State(greeting): State<Arc<String>>, content: SiteContent| async move {
+                    format!("{greeting} on {}", content.site_name().unwrap_or_default())
+                },
+            ),
         );
         let app = site.router(&site.load()?);
         let req = Request::builder().uri("/state").body(Body::empty())?;

@@ -330,12 +330,16 @@ Open:
    given the request's extensions (where `axum-login` puts the user). Ties to
    step 5, since the TUI frame will need the same.
 2. ~~Route state is repetitive.~~ Resolved: `Site::with_state(&CONTENT,
-   state)` makes `Site<S>`; routes are plain axum handlers taking
-   `State<Ctx<S>>` (`ctx.state`, `ctx.content`), screens and actions get
-   `ctx.state`, and the SSH lookup gets the state as its first argument.
-   The guestbook's nine clones are one (for its auth layer, outside the
-   site's state). Chosen over request extensions (`Extension<T>`), which
-   would have been additive but checked only at runtime.
+   state)` makes `Site<S>`, and the site's state is the router's state, so
+   routes are plain axum handlers taking `State<S>` (and `FromRef` parts of
+   it); the content comes through a `SiteContent` extractor. Screens and
+   actions get `ctx.state`; the SSH lookup gets the state as its first
+   argument. The guestbook's nine clones are one (for its auth layer,
+   outside the site's state). A first version put state and content in a
+   Sherwood `Ctx<S>` router state; review caught that the orphan rule then
+   bars sites from `FromRef` (no substates, no extractors needing it), so the
+   state stays the site's own type. Request extensions alone (`Extension<T>`)
+   were rejected as checked only at runtime.
 3. **Cross-origin protection could be an engine default.** Every site with
    forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
    (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,

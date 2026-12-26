@@ -55,7 +55,7 @@ pub use client_ip::ClientIp;
 pub use content::Content;
 pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
-pub use routes::Ctx;
+pub use routes::SiteContent;
 pub use screen::{Action, Outcome, ScreenContext};
 pub use view::page;
 // Layouts build terminal text from ratatui types; re-exported so a site uses
@@ -147,7 +147,7 @@ pub struct Site<S = ()> {
     // The site's own state (`with_state`), shared by its routes, screens,
     // actions and SSH lookup.
     state: S,
-    routes: Vec<(&'static str, MethodRouter<Ctx<S>>)>,
+    routes: Vec<(&'static str, MethodRouter<S>)>,
     nav: Vec<(&'static str, &'static str, i32)>,
     // Per-route limits from `rate_limit`; None for a quota of 0 (refused at
     // load).
@@ -166,7 +166,7 @@ pub struct Site<S = ()> {
 }
 
 impl Site {
-    // A site with no state of its own; handlers take `State<Ctx>`.
+    // A site with no state of its own.
     #[must_use]
     pub fn new(content: &'static Dir<'static>) -> Self {
         Self::with_state(content, ())
@@ -174,10 +174,10 @@ impl Site {
 }
 
 impl<S: Clone + Send + Sync + 'static> Site<S> {
-    // A site with its own state (a database pool, config, clients), handed
-    // to every route as `State<Ctx<S>>` (`ctx.state`), and to screens,
-    // actions and the SSH lookup. Cloned per request, so keep it cheap to
-    // clone: pools and `Arc`s.
+    // A site with its own state (a database pool, config, clients): the
+    // router's state, so handlers take `State<S>` (or a `FromRef` part of
+    // it), and screens, actions and the SSH lookup get it too. Cloned per
+    // request, so keep it cheap to clone: pools and `Arc`s.
     #[must_use]
     pub fn with_state(content: &'static Dir<'static>, state: S) -> Self {
         Self {
@@ -197,10 +197,11 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     }
 
     // Register a dynamic route: ordinary axum handlers, which take
-    // `State<Ctx<S>>` for the site's state and content. Registered routes
-    // win: content at the same path is skipped with a warning.
+    // `State<S>` for the site's state and `SiteContent` to render a page.
+    // Registered routes win: content at the same path is skipped with a
+    // warning.
     #[must_use]
-    pub fn route(mut self, path: &'static str, route: MethodRouter<Ctx<S>>) -> Self {
+    pub fn route(mut self, path: &'static str, route: MethodRouter<S>) -> Self {
         self.routes.push((path, route));
         self
     }
