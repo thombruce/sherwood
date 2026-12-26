@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sherwood::ClientIp`: the client's address, as an extractor for handlers
+  and a request extension for layers. It's the connection's peer address,
+  unless `$TRUSTED_PROXY_HEADER` names a header to take it from (e.g.
+  `Fly-Client-IP`; for `X-Forwarded-For`, the last entry). None is trusted
+  by default. The first part of rate limiting (ROADMAP.md step 6).
+- Request log lines carry `client=<address>`.
+- `Error::Config`: `serve` refuses to start on an invalid
+  `$TRUSTED_PROXY_HEADER`.
+
 ## [0.10.0-alpha.5] - 2026-12-22
 
 The stylesheet can no longer be served stale after a deploy, ahead of the

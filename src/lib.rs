@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::Request;
+use axum::http::HeaderName;
 use axum::response::IntoResponse;
 use axum::routing::{MethodRouter, Route};
 use include_dir::Dir;
@@ -37,6 +38,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
 mod assets;
+mod client_ip;
 pub mod content;
 pub mod layouts;
 pub mod markdown;
@@ -44,6 +46,7 @@ mod routes;
 mod ssh;
 mod view;
 
+pub use client_ip::ClientIp;
 pub use content::Content;
 pub use layouts::{DocLayout, IndexLayout};
 pub use view::page;
@@ -63,12 +66,14 @@ pub enum Error {
     /// Binding a listener, serving, or writing exported files. The I/O error
     /// is the [`source`](std::error::Error::source).
     Io(std::io::Error),
+    /// An environment variable [`Site::serve`] reads is set but invalid.
+    Config(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Content(msg) => f.write_str(msg),
+            Self::Content(msg) | Self::Config(msg) => f.write_str(msg),
             Self::Unexportable(paths) => {
                 write!(f, "can't export registered routes: {}", paths.join(", "))
             }
@@ -81,7 +86,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::Content(_) | Self::Unexportable(_) => None,
+            Self::Content(_) | Self::Unexportable(_) | Self::Config(_) => None,
         }
     }
 }
@@ -103,15 +108,23 @@ struct Config {
     ssh_port: u16,
     // $SSH_HOST_KEY, an OpenSSH-format private key; unset means ephemeral.
     ssh_host_key: Option<String>,
+    // $TRUSTED_PROXY_HEADER, e.g. `Fly-Client-IP`: the header holding the
+    // client's address when every request arrives through a proxy. Unset
+    // means none is trusted, since on a server reachable directly anyone
+    // could forge it.
+    trusted_proxy_header: Option<HeaderName>,
 }
 
 impl Config {
-    fn from_env() -> Self {
-        Self {
+    fn from_env() -> Result<Self, Error> {
+        let trusted_proxy_header =
+            parse_trusted_proxy_header(std::env::var("TRUSTED_PROXY_HEADER").ok())?;
+        Ok(Self {
             http_port: env_port("PORT", 3000),
             ssh_port: env_port("SSH_PORT", 2222),
             ssh_host_key: std::env::var("SSH_HOST_KEY").ok(),
-        }
+            trusted_proxy_header,
+        })
     }
 }
 
@@ -122,6 +135,8 @@ pub struct Site {
     nav: Vec<(&'static str, &'static str, i32)>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
+    // Set by `serve` from `$TRUSTED_PROXY_HEADER`.
+    trusted_proxy_header: Option<HeaderName>,
 }
 
 impl Site {
@@ -133,6 +148,7 @@ impl Site {
             nav: Vec::new(),
             layers: Vec::new(),
             layouts: Layouts::default(),
+            trusted_proxy_header: None,
         }
     }
 
@@ -204,7 +220,12 @@ impl Site {
 
     // The HTTP router for loaded content.
     pub fn router(&self, content: &Arc<Content>) -> Router {
-        routes::app(content, &self.routes, &self.layers)
+        routes::app(
+            content,
+            &self.routes,
+            &self.layers,
+            self.trusted_proxy_header.clone(),
+        )
     }
 
     /// Load content, then serve HTTP on `$PORT` (default 3000) and SSH on
@@ -214,9 +235,10 @@ impl Site {
     ///
     /// # Errors
     /// Malformed content (see [`Site::load`]), or the HTTP listener failing.
-    pub async fn serve(self) -> Result<(), Error> {
+    pub async fn serve(mut self) -> Result<(), Error> {
         init_tracing();
-        let config = Config::from_env();
+        let config = Config::from_env()?;
+        self.trusted_proxy_header = config.trusted_proxy_header;
         let content = self.load()?;
         let app = self.router(&content);
 
@@ -236,9 +258,13 @@ impl Site {
         // run our app with hyper, listening on all interfaces (required in a container)
         let listener = tokio::net::TcpListener::bind(http_addr).await?;
         tracing::info!("http listening on {http_addr}");
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
-            .await?;
+        // With connection info, so `ClientIp` can fall back to the peer.
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
 
         Ok(())
     }
@@ -277,6 +303,22 @@ impl Site {
         std::fs::write(dir.join("404.html"), view::not_found(&content))?;
         Ok(())
     }
+}
+
+// `$TRUSTED_PROXY_HEADER`: unset or empty trusts none. Fails on a value that
+// isn't a header name: a security setting that's silently ignored is worse
+// than a server that won't start.
+fn parse_trusted_proxy_header(value: Option<String>) -> Result<Option<HeaderName>, Error> {
+    value
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            HeaderName::try_from(name.as_str()).map_err(|_| {
+                Error::Config(format!(
+                    "TRUSTED_PROXY_HEADER: {name:?} isn't a header name"
+                ))
+            })
+        })
+        .transpose()
 }
 
 // A default log subscriber to stderr: `$RUST_LOG`, else `info`; colour only on
@@ -367,6 +409,19 @@ mod tests {
         assert!(dir.join("404.html").is_file());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn trusted_proxy_header_is_opt_in_and_validated() {
+        assert!(matches!(parse_trusted_proxy_header(None), Ok(None)));
+        assert!(matches!(
+            parse_trusted_proxy_header(Some(String::new())),
+            Ok(None)
+        ));
+        let fly = parse_trusted_proxy_header(Some("Fly-Client-IP".into()));
+        assert!(matches!(fly, Ok(Some(name)) if name == "fly-client-ip"));
+        let bad = parse_trusted_proxy_header(Some("Fly Client IP".into()));
+        assert!(matches!(bad, Err(Error::Config(msg)) if msg.contains("isn't a header name")));
     }
 
     #[test]

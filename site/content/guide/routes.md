@@ -49,7 +49,7 @@ A site with registered routes needs a server; it can't be [exported](/guide/depl
 
 `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.
 
-Requests are already logged. Compression, for example:
+Requests are already logged. A handler or layer can read the client's address with the `sherwood::ClientIp` extractor (see [deploying](/guide/deploying) for proxies). Compression, for example:
 
 ```rust
 Site::new(&CONTENT).layer(tower_http::compression::CompressionLayer::new())

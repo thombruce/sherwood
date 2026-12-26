@@ -9,10 +9,13 @@ use axum::{
     routing::{MethodRouter, get},
 };
 
-use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use axum::http::HeaderName;
+use axum::middleware::from_fn_with_state;
+use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use crate::assets;
+use crate::client_ip::{self, ClientIp};
 use crate::content::{Content, Registry};
 use crate::layouts::Layouts;
 use crate::view;
@@ -53,12 +56,14 @@ pub fn registry(
 // routes, and a 404 fallback. Adding content needs no edit here — routes
 // derive from the content/ tree.
 // Site layers wrap every route and the fallback; `www_redirect` sits outside
-// them so a redirect skips them, and request logging outside that so every
-// response (redirects included) is logged at info.
+// them so a redirect skips them, request logging outside that so every
+// response (redirects included) is logged at info, and client-IP resolution
+// outermost, so the log and every layer can read `ClientIp`.
 pub fn app(
     content: &Arc<Content>,
     registered: &[(&'static str, Factory)],
     layers: &[Wrap],
+    trusted_proxy_header: Option<HeaderName>,
 ) -> Router {
     let mut router = Router::new();
     for doc in &content.docs {
@@ -86,9 +91,22 @@ pub fn app(
         .layer(from_fn(www_redirect))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .make_span_with(request_span)
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
+        .layer(from_fn_with_state(trusted_proxy_header, client_ip::resolve))
+}
+
+// The request log's span: method, URI and version as before, plus the client.
+fn request_span(req: &Request) -> tracing::Span {
+    let client = req.extensions().get::<ClientIp>().map(|ClientIp(ip)| *ip);
+    tracing::info_span!(
+        "request",
+        method = %req.method(),
+        uri = %req.uri(),
+        version = ?req.version(),
+        client = client.map(tracing::field::display),
+    )
 }
 
 // A handler that serves one pre-rendered HTML string, cloned per request (the
@@ -359,6 +377,38 @@ mod tests {
             body.contains(r#"<a href="/count">Count</a></nav>"#),
             "{body}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_ip_comes_from_the_peer_unless_a_header_is_trusted() -> TestResult {
+        use crate::ClientIp;
+        use axum::extract::connect_info::MockConnectInfo;
+        use std::net::SocketAddr;
+
+        let peer = MockConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4000)));
+        let site = test_site().route("/ip", |_| {
+            get(|ClientIp(ip): ClientIp| async move { ip.to_string() })
+        });
+        let content = site.load()?;
+        let forged = || {
+            Request::builder()
+                .uri("/ip")
+                .header("fly-client-ip", "1.2.3.4")
+                .body(Body::empty())
+        };
+
+        // No trusted header: the peer, whatever the request claims.
+        let app = site.router(&content).layer(peer);
+        let body = body_string(app.oneshot(forged()?).await?).await?;
+        assert_eq!(body, "10.0.0.1");
+
+        // Trusted: the header.
+        let mut site = site;
+        site.trusted_proxy_header = Some(HeaderName::from_static("fly-client-ip"));
+        let app = site.router(&content).layer(peer);
+        let body = body_string(app.oneshot(forged()?).await?).await?;
+        assert_eq!(body, "1.2.3.4");
         Ok(())
     }
 
