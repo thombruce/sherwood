@@ -2848,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "sherwood"
-version = "0.10.0-alpha.8"
+version = "0.10.0-alpha.9"
 dependencies = [
  "axum",
  "drizzle-css",

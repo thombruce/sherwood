@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.9] - 2026-12-26
+
+Visitors can act from a terminal screen (`Site::action`), on a new key decoder
+shared by future interactive SSH work (ROADMAP.md step 7).
+
 ### Added
 
 - `Site::action(path, Action, f)`: let visitors act from a route's terminal
