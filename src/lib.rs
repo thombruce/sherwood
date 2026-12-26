@@ -45,12 +45,14 @@ pub mod layouts;
 pub mod markdown;
 mod rate_limit;
 mod routes;
+mod screen;
 mod ssh;
 mod view;
 
 pub use client_ip::ClientIp;
 pub use content::Content;
 pub use layouts::{DocLayout, IndexLayout};
+pub use screen::ScreenContext;
 pub use view::page;
 // Layouts build terminal text from ratatui types; re-exported so a site uses
 // the engine's exact (pinned) version.
@@ -143,6 +145,8 @@ pub struct Site {
     // Per-route limits from `rate_limit`; None for a quota of 0 (refused at
     // load).
     route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
+    // Terminal versions of registered routes, from `screen`.
+    screens: Vec<(&'static str, screen::ScreenFn)>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -158,6 +162,7 @@ impl Site {
             routes: Vec::new(),
             nav: Vec::new(),
             route_limits: Vec::new(),
+            screens: Vec::new(),
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
@@ -179,11 +184,29 @@ impl Site {
     }
 
     // Add a registered route to the nav under `label`, sorted by `order`
-    // among content's `nav`/`order` entries. HTTP only until routes render
-    // over SSH; `path` must be registered with `route`, or `load` fails.
+    // among content's `nav`/`order` entries. Over SSH it gets a key only if
+    // the route has a `screen`; `path` must be registered with `route`, or
+    // `load` fails.
     #[must_use]
     pub fn nav(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
         self.nav.push((path, label, order));
+        self
+    }
+
+    // Give a registered route a terminal version, so it opens over SSH: its
+    // nav entry (`nav`) gets a key, and the screen shows the text `screen`
+    // returns, loaded when opened and reloaded with `r`. `screen` may capture
+    // the site's state, like a route factory. On an error (or after 10s) the
+    // session logs it and shows a message instead. `path` must be registered
+    // with `route` and given one screen, or `load` fails.
+    #[must_use]
+    pub fn screen<F, Fut, E>(mut self, path: &'static str, screen: F) -> Self
+    where
+        F: Fn(ScreenContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<ratatui::text::Text<'static>, E>> + Send + 'static,
+        E: fmt::Display,
+    {
+        self.screens.push((path, screen::boxed(screen)));
         self
     }
 
@@ -239,10 +262,31 @@ impl Site {
     /// layout names.
     pub fn load(&self) -> Result<Arc<Content>, Error> {
         self.check_route_limits().map_err(Error::Content)?;
+        self.check_screens().map_err(Error::Content)?;
         let registry = routes::registry(&self.routes, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
         Ok(Arc::new(content))
+    }
+
+    // Each `screen` names a registered route, once.
+    fn check_screens(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for (path, _) in &self.screens {
+            if !self.routes.iter().any(|(route, _)| route == path) {
+                return Err(format!("screen: {path} is not a registered route"));
+            }
+            if !seen.insert(*path) {
+                return Err(format!("route {path} is given more than one screen"));
+            }
+            // Over SSH a screen is opened by its nav key, so without a nav
+            // entry it can't be reached. Not an error: the entry may be added
+            // later, or the screen kept for a future frontend.
+            if !self.nav.iter().any(|(nav, _, _)| nav == path) {
+                tracing::warn!("screen {path} has no nav entry (Site::nav), so SSH can't reach it");
+            }
+        }
+        Ok(())
     }
 
     // Each `rate_limit` names a registered route, once, with a nonzero quota.
@@ -303,8 +347,10 @@ impl Site {
         // shutdown, the process exits and this task is dropped.
         // ponytail: no graceful shutdown for SSH connections yet — add if abrupt
         // disconnects on redeploy become a problem.
+        let screens = Arc::new(self.screens.clone());
         tokio::spawn(async move {
-            if let Err(err) = ssh::serve(ssh_addr, config.ssh_host_key.as_deref(), content).await {
+            let host_key = config.ssh_host_key.as_deref();
+            if let Err(err) = ssh::serve(ssh_addr, host_key, content, screens).await {
                 tracing::error!("ssh server error: {err}");
             }
         });
@@ -496,6 +542,29 @@ mod tests {
         assert!(matches!(fly, Ok(Some(name)) if name == "fly-client-ip"));
         let bad = parse_trusted_proxy_header(Some("Fly Client IP".into()));
         assert!(matches!(bad, Err(Error::Config(msg)) if msg.contains("isn't a header name")));
+    }
+
+    #[test]
+    fn screens_need_a_registered_route_once() {
+        let site = || {
+            Site::new(&FIXTURES)
+                .route("/count", |_| axum::routing::get(|| async { "" }))
+                .layout(SHOUT)
+        };
+        let text = |_: ScreenContext| async { Ok::<_, String>(ratatui::text::Text::from("")) };
+        let err = |site: Site| match site.load() {
+            Err(Error::Content(msg)) => msg,
+            other => format!("not a content error: {:?}", other.err()),
+        };
+        assert!(site().screen("/count", text).load().is_ok());
+        assert_eq!(
+            err(site().screen("/nope", text)),
+            "screen: /nope is not a registered route"
+        );
+        assert_eq!(
+            err(site().screen("/count", text).screen("/count", text)),
+            "route /count is given more than one screen"
+        );
     }
 
     #[test]

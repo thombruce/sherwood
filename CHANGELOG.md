@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::screen(path, f)`: a terminal version of a registered route, so it
+  opens over SSH. `f` is an async function from a `ScreenContext` (the site's
+  content) to ratatui `Text`, which may capture site state. The route's nav
+  entry gets an SSH key; the screen loads when opened and `r` reloads it. An
+  error or a 10-second timeout is logged and shown as a message. An
+  unregistered path or a second screen for one route fails `load`; a screen
+  without a nav entry (unreachable over SSH) logs a warning.
+- `sherwood::ScreenContext`.
+
 ## [0.10.0-alpha.6] - 2026-12-26
 
 Rate limiting (ROADMAP.md step 6, parts 1, 2 and 4): the client's address,
