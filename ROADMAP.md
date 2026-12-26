@@ -153,25 +153,26 @@ An engine feature, not a site recipe: a site can't do it properly alone.
 connection's address, and only the engine can limit the SSH frontend. Needed
 before the guestbook (or any site with accounts) is deployed.
 
-1. **Client IP.** Serve with connection info and expose the client's address
-   to layers and handlers. Behind a proxy (Fly) the peer is the proxy, so the
-   real address comes from a header (`Fly-Client-IP`, `X-Forwarded-For`), but
-   only one the operator names: trusting such a header on a server that
-   isn't behind that proxy lets anyone forge their address. Default: trust
-   none. Request logs gain the client IP.
-2. **Default limits.** A generous per-IP limit across HTTP, there to stop
-   floods rather than to bother visitors, which a site can raise or turn off.
-   On SSH, a cap on connections per IP and on failed auth attempts (russh's
-   own settings), which matters more once SSH keys sign people in (stage 5).
-   Behind Fly, SSH sees Fly's proxy too; per-IP SSH limits need its PROXY
-   protocol, so check that first.
-3. **Stricter limits on chosen routes.** The engine can't know `/login` is
+1. **Client IP** ✅ (#19). `sherwood::ClientIp`: the connection's peer, or
+   the last value of the header `$TRUSTED_PROXY_HEADER` names (one proxy hop;
+   `Fly-Client-IP` on Fly). None is trusted by default, since on a server not
+   behind that proxy anyone could forge it. Request logs carry the client.
+2. **Default HTTP limit** ✅. `$RATE_LIMIT` requests a minute per client
+   (default 600, a burst of as many; `off` disables), keyed by IPv4 address or
+   IPv6 /64, refused with 429 and `Retry-After`, built on `governor` directly
+   (one dependency for HTTP and, later, SSH; `tower_governor` added little).
+   On Fly without a trusted header every visitor shares the proxy's address,
+   so `serve` warns there.
+3. **SSH limits.** A cap on connections per IP, and on failed auth attempts
+   (russh's `max_auth_attempts`/`auth_rejection_time`), which only matter once
+   SSH keys sign people in (stage 5). Behind Fly, SSH also sees Fly's proxy:
+   per-IP limits need Fly's PROXY protocol (`handlers = ["proxy_proto"]`),
+   parsed before the SSH handshake, so the accept loop moves from russh's
+   `run_on_socket` to per-connection `run_stream`.
+4. **Stricter limits on chosen routes.** The engine can't know `/login` is
    sensitive, so a site marks it (a few attempts a minute per IP): an option
    on `Site::route` or a ready-made layer for one route. The guestbook's
    `/login` is the first user.
-
-Likely `tower_governor` (on `governor`) for HTTP, once confirmed compatible
-with axum 0.8; `governor` directly plus russh's auth settings for SSH.
 
 ## Decisions
 

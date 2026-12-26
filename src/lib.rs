@@ -22,6 +22,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::io::IsTerminal;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -42,6 +43,7 @@ mod client_ip;
 pub mod content;
 pub mod layouts;
 pub mod markdown;
+mod rate_limit;
 mod routes;
 mod ssh;
 mod view;
@@ -113,17 +115,22 @@ struct Config {
     // means none is trusted, since on a server reachable directly anyone
     // could forge it.
     trusted_proxy_header: Option<HeaderName>,
+    // $RATE_LIMIT: HTTP requests a minute per client (default 600, a burst of
+    // as many); `off` or 0 disables it.
+    rate_limit: Option<NonZeroU32>,
 }
 
 impl Config {
     fn from_env() -> Result<Self, Error> {
         let trusted_proxy_header =
             parse_trusted_proxy_header(std::env::var("TRUSTED_PROXY_HEADER").ok())?;
+        let rate_limit = parse_rate_limit(std::env::var("RATE_LIMIT").ok().as_deref())?;
         Ok(Self {
             http_port: env_port("PORT", 3000),
             ssh_port: env_port("SSH_PORT", 2222),
             ssh_host_key: std::env::var("SSH_HOST_KEY").ok(),
             trusted_proxy_header,
+            rate_limit,
         })
     }
 }
@@ -135,8 +142,9 @@ pub struct Site {
     nav: Vec<(&'static str, &'static str, i32)>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
-    // Set by `serve` from `$TRUSTED_PROXY_HEADER`.
+    // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
     trusted_proxy_header: Option<HeaderName>,
+    rate_limiter: Option<rate_limit::Limiter>,
 }
 
 impl Site {
@@ -149,6 +157,7 @@ impl Site {
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
+            rate_limiter: None,
         }
     }
 
@@ -225,6 +234,7 @@ impl Site {
             &self.routes,
             &self.layers,
             self.trusted_proxy_header.clone(),
+            self.rate_limiter.clone(),
         )
     }
 
@@ -239,6 +249,20 @@ impl Site {
         init_tracing();
         let config = Config::from_env()?;
         self.trusted_proxy_header = config.trusted_proxy_header;
+        if let Some(per_minute) = config.rate_limit {
+            let limiter = rate_limit::limiter(per_minute);
+            tokio::spawn(rate_limit::sweep(limiter.clone()));
+            self.rate_limiter = Some(limiter);
+            // Fly sets FLY_APP_NAME. Behind its proxy every connection comes
+            // from the proxy, so without the header all visitors share one
+            // limit.
+            if self.trusted_proxy_header.is_none() && std::env::var_os("FLY_APP_NAME").is_some() {
+                tracing::warn!(
+                    "running on Fly without TRUSTED_PROXY_HEADER: every visitor shares the \
+                     proxy's address and one rate limit; set TRUSTED_PROXY_HEADER=Fly-Client-IP"
+                );
+            }
+        }
         let content = self.load()?;
         let app = self.router(&content);
 
@@ -319,6 +343,24 @@ fn parse_trusted_proxy_header(value: Option<String>) -> Result<Option<HeaderName
             })
         })
         .transpose()
+}
+
+// `$RATE_LIMIT`: unset is 600 a minute; `off` or 0 disables. Fails on
+// anything else that isn't a whole number.
+fn parse_rate_limit(value: Option<&str>) -> Result<Option<NonZeroU32>, Error> {
+    const DEFAULT: NonZeroU32 = match NonZeroU32::new(600) {
+        Some(n) => n,
+        None => NonZeroU32::MIN,
+    };
+    match value.map(str::trim) {
+        None | Some("") => Ok(Some(DEFAULT)),
+        Some("off") => Ok(None),
+        Some(n) => n.parse::<u32>().map(NonZeroU32::new).map_err(|_| {
+            Error::Config(format!(
+                "RATE_LIMIT: {n:?} isn't a number of requests a minute, or off"
+            ))
+        }),
+    }
 }
 
 // A default log subscriber to stderr: `$RUST_LOG`, else `info`; colour only on
@@ -422,6 +464,18 @@ mod tests {
         assert!(matches!(fly, Ok(Some(name)) if name == "fly-client-ip"));
         let bad = parse_trusted_proxy_header(Some("Fly Client IP".into()));
         assert!(matches!(bad, Err(Error::Config(msg)) if msg.contains("isn't a header name")));
+    }
+
+    #[test]
+    fn rate_limit_defaults_on_and_can_be_set_or_turned_off() {
+        let limit = parse_rate_limit;
+        assert!(matches!(limit(None), Ok(Some(n)) if n.get() == 600));
+        assert!(matches!(limit(Some("")), Ok(Some(n)) if n.get() == 600));
+        assert!(matches!(limit(Some("120")), Ok(Some(n)) if n.get() == 120));
+        assert!(matches!(limit(Some("off")), Ok(None)));
+        assert!(matches!(limit(Some("0")), Ok(None)));
+        assert!(matches!(limit(Some("lots")), Err(Error::Config(_))));
+        assert!(matches!(limit(Some("-5")), Err(Error::Config(_))));
     }
 
     #[test]
