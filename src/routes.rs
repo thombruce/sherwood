@@ -59,9 +59,10 @@ pub fn registry(
 // Site layers wrap every route and the fallback; `www_redirect` sits outside
 // them so a redirect skips them, request logging outside that so every
 // response (redirects included) is logged at info, and client-IP resolution
-// outermost, so the log and every layer can read `ClientIp`. The rate limit
-// sits just inside the log, so refused requests are logged too, and before
-// any redirect or site layer does work for them.
+// outermost, so the log and every layer can read `ClientIp`. The site-wide
+// rate limit sits just inside the log, so refused requests are logged too, and
+// before any redirect or site layer does work for them. A route given its own
+// limit (`Site::rate_limit`) carries it on its `MethodRouter`, innermost.
 pub fn app(
     content: &Arc<Content>,
     registered: &[(&'static str, Factory)],
@@ -493,6 +494,7 @@ mod tests {
             .route("/form", |_| {
                 get(|| async { "form" }).post(|| async { "posted" })
             })
+            .route("/other", |_| axum::routing::post(|| async { "other" }))
             .rate_limit("/form", 2);
         let app = site
             .router(&site.load()?)
@@ -519,6 +521,15 @@ mod tests {
                 .oneshot(Request::builder().uri(uri).body(Body::empty())?)
                 .await?;
             assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        }
+        // Nor are another registered route's posts: the limit is per route.
+        for _ in 0..3 {
+            let other = Request::builder()
+                .method("POST")
+                .uri("/other")
+                .body(Body::empty())?;
+            let res = app.clone().oneshot(other).await?;
+            assert_eq!(res.status(), StatusCode::OK, "/other");
         }
         Ok(())
     }
