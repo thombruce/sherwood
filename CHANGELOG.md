@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::with_state(&CONTENT, state)`: a site with its own state (a pool,
+  config, clients), so `Site` is now `Site<S = ()>`. Handlers get it with the
+  site's content through axum's `State<Ctx<S>>` (`ctx.state`, `ctx.content`);
+  screens and actions as `ScreenContext::state`; the SSH lookup as its first
+  argument. `Site::new` is `Site<()>`.
+- `sherwood::Ctx<S>`.
+
+### Changed
+
+- **Breaking:** `Site::route(path, route)` takes an axum `MethodRouter`
+  (handlers taking `State<Ctx<S>>`) instead of a factory closure
+  `Fn(Arc<Content>) -> MethodRouter`. Migrate `.route(p, factory)` to
+  `.route(p, get(handler))`, reading `ctx.content` where the factory's
+  `content` was used, and state from `ctx.state` instead of captures.
+- **Breaking:** `Site::ssh_identity`'s lookup takes the state first:
+  `Fn(S, SshKey)`. `ScreenContext` gains `state` (it's `ScreenContext<S>`).
+
 ## [0.10.0-alpha.9] - 2026-12-26
 
 Visitors can act from a terminal screen (`Site::action`), on a new key decoder

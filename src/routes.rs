@@ -21,11 +21,14 @@ use crate::layouts::Layouts;
 use crate::rate_limit::{self, Limiter};
 use crate::view;
 
-// A route registered in code, built from the loaded content (for the nav and
-// page shell). The site supplies its own; the engine adds the stylesheet. A
-// closure, so it can capture state built in the site's `main` (a DB pool,
-// config). `Fn`, not `FnOnce`: a router can be built more than once.
-pub type Factory = Box<dyn Fn(Arc<Content>) -> MethodRouter + Send + Sync>;
+/// What a site's HTTP handlers get through axum's `State` extractor: the
+/// site's own state (`Site::with_state`; `()` without one) and its loaded
+/// content, for `page()` and the nav.
+#[derive(Clone)]
+pub struct Ctx<S = ()> {
+    pub state: S,
+    pub content: Arc<Content>,
+}
 
 // A tower layer a site applies to the whole app, type-erased so `Site` can
 // hold a list of differently typed layers.
@@ -38,13 +41,13 @@ const STYLESHEET: &str = "/style.css";
 // layout names content may select. `routes` is the single source for both
 // this and `app`, so content can never claim a path the router also registers.
 pub fn registry(
-    routes: &[(&'static str, Factory)],
+    routes: &[&'static str],
     nav: &[(&'static str, &'static str, i32)],
     layouts: &Layouts,
 ) -> Registry {
     Registry {
         routes: std::iter::once(STYLESHEET)
-            .chain(routes.iter().map(|(path, _)| *path))
+            .chain(routes.iter().copied())
             .collect(),
         nav: nav.to_vec(),
         doc_layouts: layouts.doc_names(),
@@ -63,15 +66,16 @@ pub fn registry(
 // rate limit sits just inside the log, so refused requests are logged too, and
 // before any redirect or site layer does work for them. A route given its own
 // limit (`Site::rate_limit`) carries it on its `MethodRouter`, innermost.
-pub fn app(
+pub fn app<S: Clone + Send + Sync + 'static>(
+    state: S,
     content: &Arc<Content>,
-    registered: &[(&'static str, Factory)],
+    registered: &[(&'static str, MethodRouter<Ctx<S>>)],
     layers: &[Wrap],
     route_limits: &[(&'static str, Option<Limiter>)],
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<Limiter>,
 ) -> Router {
-    let mut router = Router::new();
+    let mut router: Router<Ctx<S>> = Router::new();
     for doc in &content.docs {
         let html = view::doc_page(doc, content);
         router = router.route(&doc.path, get(serve_html(html)));
@@ -83,7 +87,7 @@ pub fn app(
 
     router = router.route(STYLESHEET, get(assets::stylesheet));
     for (path, route) in registered {
-        let mut method_router = route(Arc::clone(content));
+        let mut method_router = route.clone();
         let limiter = route_limits
             .iter()
             .find(|(limited, _)| limited == path)
@@ -96,10 +100,17 @@ pub fn app(
     }
 
     let not_found = view::not_found(content);
-    let router = router.fallback(move || {
-        let html = not_found.clone();
-        async move { (StatusCode::NOT_FOUND, Html(html)) }
-    });
+    // Every route (content, stylesheet, the site's) shares one state, so
+    // handlers take `State<Ctx<S>>`.
+    let router = router
+        .fallback(move || {
+            let html = not_found.clone();
+            async move { (StatusCode::NOT_FOUND, Html(html)) }
+        })
+        .with_state(Ctx {
+            state,
+            content: Arc::clone(content),
+        });
     let router = layers
         .iter()
         .fold(router, |router, wrap| wrap(router))
@@ -156,7 +167,7 @@ async fn www_redirect(req: Request, next: Next) -> Response {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
-    use crate::{DocLayout, Site};
+    use crate::{Ctx, DocLayout, Site};
     use axum::body::Body;
     use axum::http::header::HOST;
     use include_dir::{Dir, include_dir};
@@ -177,7 +188,7 @@ mod tests {
     // fixtures/shout.md selects `shout`, a layout only the site registers.
     fn test_site() -> Site {
         Site::new(&FIXTURES)
-            .route("/count", |_| get(|| async { "registered" }))
+            .route("/count", get(|| async { "registered" }))
             .nav("/count", "Count", 99)
             .layout(SHOUT)
     }
@@ -347,15 +358,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_closure_captures_site_state() -> TestResult {
+    async fn routes_get_the_site_state_and_content() -> TestResult {
+        use axum::extract::State;
         let greeting = Arc::new(String::from("from main"));
-        let site = test_site().route("/state", move |_| {
-            let greeting = Arc::clone(&greeting);
-            get(move || async move { greeting.to_string() })
-        });
+        let site = Site::with_state(&FIXTURES, greeting).layout(SHOUT).route(
+            "/state",
+            get(|State(ctx): State<Ctx<Arc<String>>>| async move {
+                format!(
+                    "{} on {}",
+                    ctx.state,
+                    ctx.content.site_name().unwrap_or_default()
+                )
+            }),
+        );
         let app = site.router(&site.load()?);
         let req = Request::builder().uri("/state").body(Body::empty())?;
-        assert_eq!(body_string(app.oneshot(req).await?).await?, "from main");
+        assert_eq!(
+            body_string(app.oneshot(req).await?).await?,
+            "from main on Test Site"
+        );
         Ok(())
     }
 
@@ -407,9 +428,10 @@ mod tests {
         use std::net::SocketAddr;
 
         let peer = MockConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4000)));
-        let site = test_site().route("/ip", |_| {
-            get(|ClientIp(ip): ClientIp| async move { ip.to_string() })
-        });
+        let site = test_site().route(
+            "/ip",
+            get(|ClientIp(ip): ClientIp| async move { ip.to_string() }),
+        );
         let content = site.load()?;
         let forged = || {
             Request::builder()
@@ -491,10 +513,11 @@ mod tests {
 
         // No site-wide limit; a public client (TEST-NET-3).
         let site = test_site()
-            .route("/form", |_| {
-                get(|| async { "form" }).post(|| async { "posted" })
-            })
-            .route("/other", |_| axum::routing::post(|| async { "other" }))
+            .route(
+                "/form",
+                get(|| async { "form" }).post(|| async { "posted" }),
+            )
+            .route("/other", axum::routing::post(|| async { "other" }))
             .rate_limit("/form", 2);
         let app = site
             .router(&site.load()?)

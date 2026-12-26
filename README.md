@@ -53,21 +53,17 @@ content/blog/hello.md   → /blog/hello
 A route registered in code takes precedence over content at the same path.
 
 ```rust
-use std::sync::Arc;
-use axum::routing::{MethodRouter, get};
-use sherwood::{Content, page};
+use axum::{extract::State, response::Html, routing::get};
+use sherwood::{Ctx, page};
 
-fn hello(content: Arc<Content>) -> MethodRouter {
-    get(move || {
-        let html = page("Hello", &maud::html! { h1 { "Hello" } }, &content);
-        async move { axum::response::Html(html) }
-    })
+async fn hello(State(ctx): State<Ctx>) -> Html<String> {
+    Html(page("Hello", &maud::html! { h1 { "Hello" } }, &ctx.content))
 }
 
-Site::new(&CONTENT).route("/hello", hello)
+Site::new(&CONTENT).route("/hello", get(hello))
 ```
 
-`page` wraps a body in the same frame as every other page: head, stylesheet, and nav. A route can also be a closure capturing state from your `main` (a DB pool, config), `Site::nav(path, label, order)` lists a route in the nav, `Site::screen(path, f)` gives it a terminal version so it opens over SSH, `Site::action(path, Action, f)` lets visitors act from it, `Site::ssh_identity(f)` recognises SSH visitors by their key, `Site::rate_limit(path, per_minute)` gives a route's form posts a tighter limit, and `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route.
+`page` wraps a body in the same frame as every other page: head, stylesheet, and nav. `Site::with_state(&CONTENT, state)` gives every handler (as `State<Ctx<S>>`), screen, action and SSH lookup the site's own state (a DB pool, config), `Site::nav(path, label, order)` lists a route in the nav, `Site::screen(path, f)` gives it a terminal version so it opens over SSH, `Site::action(path, Action, f)` lets visitors act from it, `Site::ssh_identity(f)` recognises SSH visitors by their key, `Site::rate_limit(path, per_minute)` gives a route's form posts a tighter limit, and `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route.
 
 ## Layouts
 

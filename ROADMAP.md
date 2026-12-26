@@ -55,10 +55,11 @@ auth with no further engine change.
 
 Decided while implementing:
 
-- **Closures over generic state.** Generic `Site<S>` with `State<S>` extractors
-  is more idiomatic axum but changes `Site`'s type and every handler
-  signature. Closures are the smaller change and keep `Site` non-generic.
-  Revisit if sites end up cloning the same handful of values into every route.
+- **Closures over generic state** (later reversed). Generic `Site<S>` with
+  `State<S>` extractors is more idiomatic axum but changes `Site`'s type and
+  every handler signature. Closures were the smaller change, to revisit if
+  sites ended up cloning the same values into every route. The guestbook did
+  (nine closures), so it became `Site::with_state` (alpha.10; finding 2).
 - **No `Site::merge(Router)` yet.** axum's `Router` doesn't expose its paths,
   so a merged router can't be checked against content, and axum *panics* on
   overlapping routes: a content file could stop the server booting. It also
@@ -328,13 +329,13 @@ Open:
    taking an optional per-request fragment, or a site-registered nav hook
    given the request's extensions (where `axum-login` puts the user). Ties to
    step 5, since the TUI frame will need the same.
-2. **Route state is repetitive.** The guestbook clones one pool into four
-   route closures, twice each for routes with GET and POST. Step 1 chose
-   closures over generic `Site<S>` state and said to revisit if this
-   happened; it has. By stage 5 it's nine closures each cloning the same
-   pool (routes, a screen, an action, the SSH identity lookup). Weigh
-   `Site<S>` with axum `State<S>` (handlers take `State(pool)`; screens,
-   actions and the lookup get `&S`) against a small helper.
+2. ~~Route state is repetitive.~~ Resolved: `Site::with_state(&CONTENT,
+   state)` makes `Site<S>`; routes are plain axum handlers taking
+   `State<Ctx<S>>` (`ctx.state`, `ctx.content`), screens and actions get
+   `ctx.state`, and the SSH lookup gets the state as its first argument.
+   The guestbook's nine clones are one (for its auth layer, outside the
+   site's state). Chosen over request extensions (`Extension<T>`), which
+   would have been additive but checked only at runtime.
 3. **Cross-origin protection could be an engine default.** Every site with
    forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
    (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,
@@ -362,10 +363,9 @@ none it couldn't remove: every engine gap it hit became an engine change. So
 the question is now when to publish, and it's thombruce/thombruce.com#28's to
 answer. What bears on it:
 
-- **Two open findings would change public API.** The per-request page frame
-  (finding 1) changes how `page()` and the nav are built; route state
-  (finding 2), if it becomes `Site<S>`, changes `Site`'s type and every
-  route, screen and action signature. Anything else on the roadmap (forms,
+- **One open finding would change public API:** the per-request page frame
+  (finding 1) changes how `page()` and the nav are built. Route state
+  (finding 2) did, and is settled (`Site<S>`). Anything else on the roadmap (forms,
   interactive screens, SSH limits, Drizzle as an optional feature) can land
   as additions.
 - **Pre-1.0 allows breaking minors** (0.11 after 0.10), so publishing doesn't
@@ -376,6 +376,6 @@ answer. What bears on it:
   `export`; `load` and `router`, used for testing a site, are only in the
   code's comments, worth a short "Testing" page before publishing.
 
-Recommendation: settle findings 1 and 2 first (each a PR, with the guestbook
-and thombruce.com migrated alongside), then publish 0.10.0. If publishing
-sooner matters more, publish now and make them 0.11.
+Recommendation: settle finding 1 too (a PR, with the guestbook and
+thombruce.com migrated alongside), then publish 0.10.0. If publishing sooner
+matters more, publish now and make it 0.11.

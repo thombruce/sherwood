@@ -10,10 +10,13 @@ use ratatui::text::Text;
 
 use crate::content::Content;
 
-/// What a route's terminal screen is given when it's opened or refreshed.
+/// What a route's terminal screen (and its actions) are given when opened,
+/// refreshed or used.
 #[non_exhaustive]
-pub struct ScreenContext {
-    /// The site's loaded content, as HTTP routes get it.
+pub struct ScreenContext<S = ()> {
+    /// The site's state (`Site::with_state`), as HTTP routes get it.
+    pub state: S,
+    /// The site's loaded content.
     pub content: Arc<Content>,
     /// Who's visiting, if their SSH key is linked (`Site::ssh_identity`):
     /// the name the site's lookup returned. None for an anonymous visitor.
@@ -24,13 +27,13 @@ type Loaded = Result<Text<'static>, String>;
 
 // A registered screen: an async function from the context to its text, with
 // the site's error type already turned into a message.
-pub type ScreenFn =
-    Arc<dyn Fn(ScreenContext) -> Pin<Box<dyn Future<Output = Loaded> + Send>> + Send + Sync>;
+pub type ScreenFn<S> =
+    Arc<dyn Fn(ScreenContext<S>) -> Pin<Box<dyn Future<Output = Loaded> + Send>> + Send + Sync>;
 
 // Box a site's screen function.
-pub fn boxed<F, Fut, E>(screen: F) -> ScreenFn
+pub fn boxed<S, F, Fut, E>(screen: F) -> ScreenFn<S>
 where
-    F: Fn(ScreenContext) -> Fut + Send + Sync + 'static,
+    F: Fn(ScreenContext<S>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Text<'static>, E>> + Send + 'static,
     E: Display,
 {
@@ -87,13 +90,14 @@ type Acted = Result<Outcome, String>;
 
 // A registered action: an async function from the context and the typed text
 // to an outcome, the site's error already turned into a message.
-pub type ActionFn =
-    Arc<dyn Fn(ScreenContext, String) -> Pin<Box<dyn Future<Output = Acted> + Send>> + Send + Sync>;
+pub type ActionFn<S> = Arc<
+    dyn Fn(ScreenContext<S>, String) -> Pin<Box<dyn Future<Output = Acted> + Send>> + Send + Sync,
+>;
 
 // Box a site's action function.
-pub fn boxed_action<F, Fut, E>(action: F) -> ActionFn
+pub fn boxed_action<S, F, Fut, E>(action: F) -> ActionFn<S>
 where
-    F: Fn(ScreenContext, String) -> Fut + Send + Sync + 'static,
+    F: Fn(ScreenContext<S>, String) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Outcome, E>> + Send + 'static,
     E: Display,
 {
@@ -105,7 +109,12 @@ where
 
 // Run an action. An error or a timeout is logged, and the visitor is asked to
 // try again, keeping what they typed.
-pub async fn act(action: &ActionFn, path: &str, ctx: ScreenContext, input: String) -> Outcome {
+pub async fn act<S>(
+    action: &ActionFn<S>,
+    path: &str,
+    ctx: ScreenContext<S>,
+    input: String,
+) -> Outcome {
     let failure = match tokio::time::timeout(TIMEOUT, action(ctx, input)).await {
         Ok(Ok(outcome)) => return outcome,
         Ok(Err(err)) => err,
@@ -120,13 +129,7 @@ pub async fn act(action: &ActionFn, path: &str, ctx: ScreenContext, input: Strin
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 // Run a screen. On an error or a timeout, log it and show a message instead.
-pub async fn load(
-    screen: &ScreenFn,
-    path: &str,
-    content: Arc<Content>,
-    user: Option<String>,
-) -> Text<'static> {
-    let ctx = ScreenContext { content, user };
+pub async fn load<S>(screen: &ScreenFn<S>, path: &str, ctx: ScreenContext<S>) -> Text<'static> {
     let failure = match tokio::time::timeout(TIMEOUT, screen(ctx)).await {
         Ok(Ok(text)) => return text,
         Ok(Err(err)) => err,
@@ -165,7 +168,12 @@ mod tests {
             Ok::<_, String>(Text::from("too late"))
         });
         let started = tokio::time::Instant::now();
-        let text = load(&hangs, "/slow", content(), None).await;
+        let ctx = super::ScreenContext {
+            state: (),
+            content: content(),
+            user: None,
+        };
+        let text = load(&hangs, "/slow", ctx).await;
         assert_eq!(started.elapsed(), TIMEOUT, "cut off at the timeout");
         let shown: String = text.lines.iter().map(ToString::to_string).collect();
         assert!(shown.contains("can't be reached right now"), "{shown}");
