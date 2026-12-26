@@ -282,9 +282,13 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     // site's state, the path, and request extensions such as axum-login's
     // `AuthSession`) and returns markup, or None for nothing. It runs for
     // every page: content pages (spliced into their startup rendering), the
-    // 404, and handlers' `page()` (through `SiteContent`). A hook taking over
-    // 2s is logged and left out. Not in static exports. Calling this again
-    // replaces the hook.
+    // 404, and handlers' `page()` (through `SiteContent`), and again each time
+    // `SiteContent` is extracted, so keep it cheap. Middleware extracting
+    // `SiteContent` sees only what layers outside it have set (a middleware
+    // outside the auth layer sees no visitor). A hook that panics, or waits
+    // over 2s, is logged and left out (blocking code can't be timed out: use
+    // async I/O). Not in static exports. Calling this again replaces the
+    // hook.
     #[must_use]
     pub fn frame<F, Fut>(mut self, frame: F) -> Self
     where

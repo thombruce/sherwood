@@ -82,7 +82,9 @@ impl<S: Send + Sync> FromRequestParts<S> for SiteContent {
                 hook.run(parts.extensions.clone(), path).await
             }
             None => None,
-        };
+        }
+        // Empty markup is no frame, so it leaves no stray separator.
+        .filter(|markup| !markup.0.is_empty());
         Ok(Self {
             content: source.content,
             frame,
@@ -209,7 +211,7 @@ fn request_span(req: &Request) -> tracing::Span {
 // frame spliced into its nav (`SiteContent` runs the site's frame hook).
 fn serve_html(html: String) -> impl Fn(SiteContent) -> std::future::Ready<Html<String>> + Clone {
     let html: Arc<str> = html.into();
-    move |content: SiteContent| std::future::ready(Html(view::splice(&html, content.frame())))
+    move |content: SiteContent| std::future::ready(Html(view::splice(&html, &content)))
 }
 
 // Redirect www.* to the apex host, preserving path, so www doesn't dead-end.
@@ -714,6 +716,21 @@ mod tests {
             );
             assert!(!body.contains("sherwood:frame"), "{uri}: marker left");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic)]
+    async fn a_panicking_frame_hook_leaves_the_frame_out() -> TestResult {
+        let site = test_site().frame(|_: crate::FrameRequest| async { panic!("hook bug") });
+        let app = site.router(&site.load()?);
+        let res = app
+            .oneshot(Request::builder().uri("/about").body(Body::empty())?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_string(res).await?;
+        let nav = body.split("</nav>").next().unwrap_or_default();
+        assert!(nav.ends_with("</a>"), "no frame: {nav}");
         Ok(())
     }
 

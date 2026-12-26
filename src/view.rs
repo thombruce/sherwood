@@ -57,7 +57,7 @@ pub fn render(title: &str, body: &Markup, content: &Content, frame: Frame) -> St
                     @match frame {
                         Frame::None => {},
                         Frame::Marker => (PreEscaped(FRAME_MARKER)),
-                        Frame::Markup(markup) => (separated(markup)),
+                        Frame::Markup(markup) => (separated(markup, content)),
                     }
                 }
                 main {
@@ -69,17 +69,22 @@ pub fn render(title: &str, body: &Markup, content: &Content, frame: Frame) -> St
     .into_string()
 }
 
-// A frame after the nav links, set off like another nav item.
-fn separated(frame: &Markup) -> Markup {
-    html! { " · " (frame) }
+// A frame after the nav links, set off like another nav item (if there are
+// any links to follow).
+fn separated(frame: &Markup, content: &Content) -> Markup {
+    html! {
+        @if !content.nav.is_empty() { " · " }
+        (frame)
+    }
 }
 
 // A pre-rendered page with this request's frame (or none) in place of its
 // marker. The nav comes before `main`, so the first marker is the nav's, even
 // if a doc's own HTML happens to contain the same comment.
-pub fn splice(page: &str, frame: Option<&Markup>) -> String {
-    let fill = frame
-        .map(|markup| separated(markup).into_string())
+pub fn splice(page: &str, content: &SiteContent) -> String {
+    let fill = content
+        .frame()
+        .map(|markup| separated(markup, content).into_string())
         .unwrap_or_default();
     page.replacen(FRAME_MARKER, &fill, 1)
 }

@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a `FrameRequest` (the site's state, the path, and request extensions
   such as axum-login's `AuthSession`) to markup, or `None`. It shows on
   content pages (rendered at startup, the frame spliced in per request),
-  handlers' `page()`, and the 404; a hook taking over 2s is logged and left
-  out; static exports have none.
+  handlers' `page()`, and the 404. It runs on each `SiteContent`
+  extraction; one that panics or waits over 2s is logged and left out;
+  static exports have none.
 - `sherwood::FrameRequest`; `SiteContent::new(content)`, for calling a
   handler directly in a test.
 - Over SSH, a visitor recognised by their key sees their name in the footer.

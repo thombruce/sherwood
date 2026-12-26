@@ -66,7 +66,11 @@ Site::with_state(&CONTENT, pool)
     })
 ```
 
-The function gets the site's state (`req.state`), the path (`req.path`), and any request extension a layer set (`req.extension::<T>()`). It runs for every page, so keep it quick: one taking over 2 seconds is logged and left out. Handlers get it through `SiteContent`, so `page(…, &content)` shows it with no extra code. Static exports have no request, so no frame.
+The function gets the site's state (`req.state`), the path (`req.path`), and any request extension a layer set (`req.extension::<T>()`). Handlers get it through `SiteContent`, so `page(…, &content)` shows it with no extra code. Static exports have no request, so no frame.
+
+- It runs each time `SiteContent` is extracted, on every page and on posts that only redirect, so keep it cheap. axum-login's `user()` is: its database lookup happens once, in its layer.
+- It sees the extensions set by layers outside where it runs. In a handler that's all of them; in a `Site::layer` middleware outside your auth layer there's no visitor yet.
+- One that waits over 2 seconds, or panics, is logged and left out, so a slow lookup or a bug can't take every page down. Blocking code can't be interrupted: use async I/O.
 
 Over SSH, a visitor recognised by their key (`Site::ssh_identity`) sees their name in the footer, without a frame.
 

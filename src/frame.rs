@@ -58,15 +58,23 @@ impl FrameSource {
         }))
     }
 
-    // This request's frame. A hook that takes too long is logged and left
-    // out, so a slow lookup can't stall every page.
+    // This request's frame. A hook that takes too long or panics is logged
+    // and left out, so one slow lookup or bug can't break every page. Its own
+    // task, so a panic stays there.
     pub async fn run(&self, extensions: Extensions, path: String) -> Option<Markup> {
-        tokio::time::timeout(TIMEOUT, (self.0)(extensions, path))
-            .await
-            .unwrap_or_else(|_| {
+        let mut task = tokio::spawn((self.0)(extensions, path));
+        match tokio::time::timeout(TIMEOUT, &mut task).await {
+            Ok(Ok(frame)) => frame,
+            Ok(Err(err)) => {
+                tracing::warn!("frame hook failed: {err}");
+                None
+            }
+            Err(_) => {
+                task.abort();
                 tracing::warn!("frame hook timed out after {}s", TIMEOUT.as_secs());
                 None
-            })
+            }
+        }
     }
 }
 
