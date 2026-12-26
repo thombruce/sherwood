@@ -6,44 +6,88 @@ use axum::{
     http::{StatusCode, request::Parts},
     middleware::{Next, from_fn},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{MethodRouter, get},
+    routing::get,
 };
 
-use axum::http::HeaderName;
 use axum::middleware::from_fn_with_state;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
+use maud::Markup;
+
+use crate::Site;
 use crate::assets;
 use crate::client_ip::{self, ClientIp};
 use crate::content::{Content, Registry};
+use crate::frame::FrameSource;
 use crate::layouts::Layouts;
-use crate::rate_limit::{self, Limiter};
-use crate::view;
+use crate::rate_limit;
+use crate::view::{self, Frame};
 
 /// The site's loaded content, as an extractor for route handlers.
 ///
-/// Take `content: SiteContent` to render with `page()`, which needs it for the
-/// nav and title; it dereferences to `Content`. The router's state stays the
-/// site's own (`State<S>`), so axum's `FromRef` substates work as usual.
+/// Take `content: SiteContent` to render with `page()`: it carries the
+/// content (for the nav and title; it dereferences to `Content`) and this
+/// request's part of the nav from `Site::frame`, if any. The router's state
+/// stays the site's own (`State<S>`), so axum's `FromRef` substates work as
+/// usual.
 #[derive(Clone)]
-pub struct SiteContent(pub Arc<Content>);
+pub struct SiteContent {
+    content: Arc<Content>,
+    frame: Option<Markup>,
+}
+
+impl SiteContent {
+    /// Content with no frame: for calling a handler directly in a test.
+    #[must_use]
+    pub const fn new(content: Arc<Content>) -> Self {
+        Self {
+            content,
+            frame: None,
+        }
+    }
+
+    pub(crate) const fn frame(&self) -> Option<&Markup> {
+        self.frame.as_ref()
+    }
+}
 
 impl std::ops::Deref for SiteContent {
     type Target = Content;
 
     fn deref(&self) -> &Content {
-        &self.0
+        &self.content
     }
+}
+
+// What the router puts on every request for `SiteContent`: the content, and
+// the site's frame hook (state bound) if it has one.
+#[derive(Clone)]
+struct ContentSource {
+    content: Arc<Content>,
+    frame: Option<FrameSource>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for SiteContent {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
-        parts.extensions.get::<Self>().cloned().ok_or_else(|| {
+        let Some(source) = parts.extensions.get::<ContentSource>().cloned() else {
             tracing::warn!("no site content: build the router with Site::router or Site::serve");
-            StatusCode::INTERNAL_SERVER_ERROR
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        };
+        let frame = match &source.frame {
+            Some(hook) => {
+                let path = parts.uri.path().to_owned();
+                hook.run(parts.extensions.clone(), path).await
+            }
+            None => None,
+        }
+        // Empty markup is no frame, so it leaves no stray separator.
+        .filter(|markup| !markup.0.is_empty());
+        Ok(Self {
+            content: source.content,
+            frame,
         })
     }
 }
@@ -85,29 +129,30 @@ pub fn registry(
 // rate limit sits just inside the log, so refused requests are logged too, and
 // before any redirect or site layer does work for them. A route given its own
 // limit (`Site::rate_limit`) carries it on its `MethodRouter`, innermost.
-pub fn app<S: Clone + Send + Sync + 'static>(
-    state: S,
-    content: &Arc<Content>,
-    registered: &[(&'static str, MethodRouter<S>)],
-    layers: &[Wrap],
-    route_limits: &[(&'static str, Option<Limiter>)],
-    trusted_proxy_header: Option<HeaderName>,
-    rate_limiter: Option<Limiter>,
-) -> Router {
+pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Content>) -> Router {
+    let state = site.state.clone();
+    let source = ContentSource {
+        content: Arc::clone(content),
+        frame: site
+            .frame
+            .clone()
+            .map(|hook| FrameSource::new(hook, state.clone())),
+    };
     let mut router: Router<S> = Router::new();
     for doc in &content.docs {
-        let html = view::doc_page(doc, content);
+        let html = view::doc_page(doc, content, Frame::Marker);
         router = router.route(&doc.path, get(serve_html(html)));
     }
     for listing in &content.listings {
-        let html = view::listing_page(listing, content);
+        let html = view::listing_page(listing, content, Frame::Marker);
         router = router.route(&listing.path, get(serve_html(html)));
     }
 
     router = router.route(STYLESHEET, get(assets::stylesheet));
-    for (path, route) in registered {
+    for (path, route) in &site.routes {
         let mut method_router = route.clone();
-        let limiter = route_limits
+        let limiter = site
+            .route_limits
             .iter()
             .find(|(limited, _)| limited == path)
             .and_then(|(_, limiter)| limiter.clone());
@@ -118,22 +163,23 @@ pub fn app<S: Clone + Send + Sync + 'static>(
         router = router.route(path, method_router);
     }
 
-    let not_found = view::not_found(content);
+    let not_found = serve_html(view::not_found(content, Frame::Marker));
     // The site's routes share its own state (`State<S>`).
     let router = router
-        .fallback(move || {
-            let html = not_found.clone();
-            async move { (StatusCode::NOT_FOUND, Html(html)) }
+        .fallback(move |content: SiteContent| {
+            let page = not_found(content);
+            async move { (StatusCode::NOT_FOUND, page.await) }
         })
         .with_state(state);
     // The content rides along as an extension, for the `SiteContent`
     // extractor: outside the site's layers, so their middleware gets it too.
-    let router = layers
+    let router = site
+        .layers
         .iter()
         .fold(router, |router, wrap| wrap(router))
-        .layer(Extension(SiteContent(Arc::clone(content))))
+        .layer(Extension(source))
         .layer(from_fn(www_redirect));
-    let router = match rate_limiter {
+    let router = match site.rate_limiter.clone() {
         Some(limiter) => router.layer(from_fn_with_state(limiter, rate_limit::limit)),
         None => router,
     };
@@ -143,7 +189,10 @@ pub fn app<S: Clone + Send + Sync + 'static>(
                 .make_span_with(request_span)
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
-        .layer(from_fn_with_state(trusted_proxy_header, client_ip::resolve))
+        .layer(from_fn_with_state(
+            site.trusted_proxy_header.clone(),
+            client_ip::resolve,
+        ))
 }
 
 // The request log's span: method, URI and version as before, plus the client.
@@ -158,10 +207,11 @@ fn request_span(req: &Request) -> tracing::Span {
     )
 }
 
-// A handler that serves one pre-rendered HTML string, cloned per request (the
-// router closure is reusable, so it can't move the captured string out).
-fn serve_html(html: String) -> impl Fn() -> std::future::Ready<Html<String>> + Clone {
-    move || std::future::ready(Html(html.clone()))
+// A handler that serves one page rendered at startup, with this request's
+// frame spliced into its nav (`SiteContent` runs the site's frame hook).
+fn serve_html(html: String) -> impl Fn(SiteContent) -> std::future::Ready<Html<String>> + Clone {
+    let html: Arc<str> = html.into();
+    move |content: SiteContent| std::future::ready(Html(view::splice(&html, &content)))
 }
 
 // Redirect www.* to the apex host, preserving path, so www doesn't dead-end.
@@ -187,6 +237,7 @@ mod tests {
     use super::*;
     use crate::{DocLayout, Site, SiteContent};
     use axum::body::Body;
+    use axum::http::HeaderName;
     use axum::http::header::HOST;
     use include_dir::{Dir, include_dir};
     use tower::ServiceExt; // for `oneshot`
@@ -620,6 +671,79 @@ mod tests {
                 .await?;
             assert_eq!(res.status(), status, "{uri}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_frame_appears_in_every_page_s_nav() -> TestResult {
+        use crate::FrameRequest;
+        // A stand-in for "who's signed in": a layer sets a request extension,
+        // and the frame hook reads it (as axum-login's AuthSession would be).
+        #[derive(Clone)]
+        struct Visitor(&'static str);
+        async fn sign_in(mut req: Request, next: Next) -> Response {
+            req.extensions_mut().insert(Visitor("ada"));
+            next.run(req).await
+        }
+        async fn handler(content: SiteContent) -> Html<String> {
+            Html(crate::page("Here", &maud::html! { "handler" }, &content))
+        }
+        let site = test_site()
+            .route("/here", get(handler))
+            .layer(from_fn(sign_in))
+            .frame(|req: FrameRequest| async move {
+                let who = req.extension::<Visitor>()?;
+                Some(maud::html! { "Signed in as " (who.0) " on " (req.path) })
+            });
+        let app = site.router(&site.load()?);
+        // A content page, a handler's page() and the 404 all carry it, after
+        // the content's nav links, and no marker is left behind.
+        for (uri, status) in [
+            ("/about", StatusCode::OK),
+            ("/here", StatusCode::OK),
+            ("/nope", StatusCode::NOT_FOUND),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(res.status(), status, "{uri}");
+            let body = body_string(res).await?;
+            let nav = body.split("</nav>").next().unwrap_or_default();
+            assert!(
+                nav.ends_with(&format!(" · Signed in as ada on {uri}")),
+                "{uri}: {nav}"
+            );
+            assert!(!body.contains("sherwood:frame"), "{uri}: marker left");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic)]
+    async fn a_panicking_frame_hook_leaves_the_frame_out() -> TestResult {
+        let site = test_site().frame(|_: crate::FrameRequest| async { panic!("hook bug") });
+        let app = site.router(&site.load()?);
+        let res = app
+            .oneshot(Request::builder().uri("/about").body(Body::empty())?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_string(res).await?;
+        let nav = body.split("</nav>").next().unwrap_or_default();
+        assert!(nav.ends_with("</a>"), "no frame: {nav}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_frame_pages_are_as_before() -> TestResult {
+        let app = test_app()?;
+        let res = app
+            .oneshot(Request::builder().uri("/about").body(Body::empty())?)
+            .await?;
+        let body = body_string(res).await?;
+        let nav = body.split("</nav>").next().unwrap_or_default();
+        assert!(nav.ends_with("</a>"), "nothing after the links: {nav}");
+        assert!(!body.contains("sherwood:frame"));
         Ok(())
     }
 

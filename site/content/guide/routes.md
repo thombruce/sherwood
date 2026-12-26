@@ -45,6 +45,35 @@ The state is cloned for each request, so keep it cheap to clone: a pool, or your
 
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
 
+## Per-visitor nav
+
+Content pages are rendered once, at startup, but a nav can still say who's visiting. `Site::frame` registers an async function that returns extra nav markup for each request (or `None`), shown after the content's links on every page: content pages, your handlers' `page()`, and the 404:
+
+```rust
+use sherwood::FrameRequest;
+
+Site::with_state(&CONTENT, pool)
+    .frame(|req: FrameRequest<SqlitePool>| async move {
+        let auth = req.extension::<AuthSession>()?; // axum-login's, set by its layer
+        let user = auth.user().await;
+        Some(maud::html! {
+            @if let Some(user) = user {
+                "Signed in as " strong { (user.username) }
+            } @else {
+                a href="/login" { "Log in" }
+            }
+        })
+    })
+```
+
+The function gets the site's state (`req.state`), the path (`req.path`), and any request extension a layer set (`req.extension::<T>()`). Handlers get it through `SiteContent`, so `page(…, &content)` shows it with no extra code. Static exports have no request, so no frame.
+
+- It runs each time `SiteContent` is extracted, on every page and on posts that only redirect, so keep it cheap. axum-login's `user()` is: its database lookup happens once, in its layer.
+- It sees the extensions set by layers outside where it runs. In a handler that's all of them; in a `Site::layer` middleware outside your auth layer there's no visitor yet.
+- One that waits over 2 seconds, or panics, is logged and left out, so a slow lookup or a bug can't take every page down. Blocking code can't be interrupted: use async I/O.
+
+Over SSH, a visitor recognised by their key (`Site::ssh_identity`) sees their name in the footer, without a frame.
+
 ## Over SSH
 
 A route serves the web only, unless you give it a terminal version. `Site::screen` registers an async function that returns the page as [ratatui](https://ratatui.rs) `Text`, using `sherwood::ratatui` so versions match:
