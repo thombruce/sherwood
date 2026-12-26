@@ -18,6 +18,7 @@ use crate::assets;
 use crate::client_ip::{self, ClientIp};
 use crate::content::{Content, Registry};
 use crate::layouts::Layouts;
+use crate::rate_limit::{self, Limiter};
 use crate::view;
 
 // A route registered in code, built from the loaded content (for the nav and
@@ -58,12 +59,15 @@ pub fn registry(
 // Site layers wrap every route and the fallback; `www_redirect` sits outside
 // them so a redirect skips them, request logging outside that so every
 // response (redirects included) is logged at info, and client-IP resolution
-// outermost, so the log and every layer can read `ClientIp`.
+// outermost, so the log and every layer can read `ClientIp`. The rate limit
+// sits just inside the log, so refused requests are logged too, and before
+// any redirect or site layer does work for them.
 pub fn app(
     content: &Arc<Content>,
     registered: &[(&'static str, Factory)],
     layers: &[Wrap],
     trusted_proxy_header: Option<HeaderName>,
+    rate_limiter: Option<Limiter>,
 ) -> Router {
     let mut router = Router::new();
     for doc in &content.docs {
@@ -85,10 +89,15 @@ pub fn app(
         let html = not_found.clone();
         async move { (StatusCode::NOT_FOUND, Html(html)) }
     });
-    layers
+    let router = layers
         .iter()
         .fold(router, |router, wrap| wrap(router))
-        .layer(from_fn(www_redirect))
+        .layer(from_fn(www_redirect));
+    let router = match rate_limiter {
+        Some(limiter) => router.layer(from_fn_with_state(limiter, rate_limit::limit)),
+        None => router,
+    };
+    router
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(request_span)
@@ -409,6 +418,58 @@ mod tests {
         let app = site.router(&content).layer(peer);
         let body = body_string(app.oneshot(forged()?).await?).await?;
         assert_eq!(body, "1.2.3.4");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clients_over_the_rate_limit_get_429_with_retry_after() -> TestResult {
+        use axum::extract::connect_info::MockConnectInfo;
+        use std::net::SocketAddr;
+        use std::num::NonZeroU32;
+
+        let mut site = test_site();
+        site.trusted_proxy_header = Some(HeaderName::from_static("fly-client-ip"));
+        site.rate_limiter = Some(rate_limit::limiter(NonZeroU32::new(2).ok_or("zero quota")?));
+        let app = site
+            .router(&site.load()?)
+            .layer(MockConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4000))));
+        let from = |ip: &'static str| {
+            Request::builder()
+                .uri("/about")
+                .header("fly-client-ip", ip)
+                .body(Body::empty())
+        };
+
+        for _ in 0..2 {
+            let res = app.clone().oneshot(from("1.1.1.1")?).await?;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let over = app.clone().oneshot(from("1.1.1.1")?).await?;
+        assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry = over
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or("no Retry-After")?;
+        assert!((1..=31).contains(&retry), "about half a minute: {retry}");
+
+        // Another client has its own bucket; one IPv6 /64 shares one.
+        let res = app.clone().oneshot(from("2.2.2.2")?).await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        for ip in ["2001:db8::1", "2001:db8::2"] {
+            let res = app.clone().oneshot(from(ip)?).await?;
+            assert_eq!(res.status(), StatusCode::OK, "{ip}");
+        }
+        let res = app.clone().oneshot(from("2001:db8::3")?).await?;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS, "same /64");
+
+        // A private address is a proxy or local machine, never limited: well
+        // past the quota, still served.
+        for _ in 0..5 {
+            let res = app.clone().oneshot(from("10.0.0.5")?).await?;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
         Ok(())
     }
 

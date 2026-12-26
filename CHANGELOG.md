@@ -19,7 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The first part of rate limiting (ROADMAP.md step 6).
 - Request log lines carry `client=<address>`.
 - `Error::Config`: `serve` refuses to start on an invalid
-  `$TRUSTED_PROXY_HEADER`.
+  `$TRUSTED_PROXY_HEADER` or `$RATE_LIMIT`.
+- A default HTTP rate limit: `$RATE_LIMIT` requests a minute per client,
+  sustained, after a burst of as many (default 600; `off` or `0` disables),
+  keyed by IPv4 address or IPv6 /64. Clients over it get 429 with
+  `Retry-After`. Only public addresses are limited: a private, loopback or
+  CGNAT address is a proxy or local machine, so behind a proxy without
+  `$TRUSTED_PROXY_HEADER` nothing is limited and `serve` warns once. **Set
+  `$TRUSTED_PROXY_HEADER` when deploying behind a proxy.**
 
 ## [0.10.0-alpha.5] - 2026-12-22
 
