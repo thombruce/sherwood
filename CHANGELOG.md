@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.10] - 2026-12-26
+
+A site can have its own state (`Site::with_state`), and routes are plain axum
+handlers. **Breaking:** see Changed for how to migrate routes and the SSH
+lookup.
+
 ### Added
 
 - `Site::with_state(&CONTENT, state)`: a site with its own state (a pool,
