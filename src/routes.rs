@@ -77,8 +77,9 @@ pub fn registry(
 // (all pre-rendered at startup), the stylesheet, the site's registered
 // routes, and a 404 fallback. Adding content needs no edit here — routes
 // derive from the content/ tree.
-// Site layers wrap every route and the fallback; `www_redirect` sits outside
-// them so a redirect skips them, request logging outside that so every
+// Site layers wrap every route and the fallback, and the content extension
+// (for `SiteContent`) wraps them, so a site's own middleware can render
+// pages too; `www_redirect` sits outside that so a redirect skips them, request logging outside that so every
 // response (redirects included) is logged at info, and client-IP resolution
 // outermost, so the log and every layer can read `ClientIp`. The site-wide
 // rate limit sits just inside the log, so refused requests are logged too, and
@@ -118,18 +119,19 @@ pub fn app<S: Clone + Send + Sync + 'static>(
     }
 
     let not_found = view::not_found(content);
-    // The site's routes share its own state (`State<S>`); the content rides
-    // along as an extension, for the `SiteContent` extractor.
+    // The site's routes share its own state (`State<S>`).
     let router = router
         .fallback(move || {
             let html = not_found.clone();
             async move { (StatusCode::NOT_FOUND, Html(html)) }
         })
-        .layer(Extension(SiteContent(Arc::clone(content))))
         .with_state(state);
+    // The content rides along as an extension, for the `SiteContent`
+    // extractor: outside the site's layers, so their middleware gets it too.
     let router = layers
         .iter()
         .fold(router, |router, wrap| wrap(router))
+        .layer(Extension(SiteContent(Arc::clone(content))))
         .layer(from_fn(www_redirect));
     let router = match rate_limiter {
         Some(limiter) => router.layer(from_fn_with_state(limiter, rate_limit::limit)),
@@ -580,6 +582,43 @@ mod tests {
                 .body(Body::empty())?;
             let res = app.clone().oneshot(other).await?;
             assert_eq!(res.status(), StatusCode::OK, "/other");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn site_layer_middleware_gets_site_content() -> TestResult {
+        // A site's own middleware (an auth gate, say) can render a page:
+        // the content reaches it, on routes, content pages and the 404.
+        async fn gate(content: SiteContent, req: Request, next: Next) -> Response {
+            if req.uri().path() == "/locked" {
+                let body = maud::html! { h1 { "Locked" } };
+                return Html(crate::page("Locked", &body, &content)).into_response();
+            }
+            next.run(req).await
+        }
+        let site = test_site().layer(from_fn(gate));
+        let app = site.router(&site.load()?);
+        let locked = app
+            .clone()
+            .oneshot(Request::builder().uri("/locked").body(Body::empty())?)
+            .await?;
+        assert_eq!(locked.status(), StatusCode::OK);
+        assert!(
+            body_string(locked)
+                .await?
+                .contains("<title>Locked · Test Site</title>")
+        );
+        for (uri, status) in [
+            ("/about", StatusCode::OK),
+            ("/count", StatusCode::OK),
+            ("/nope", StatusCode::NOT_FOUND),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(res.status(), status, "{uri}");
         }
         Ok(())
     }
