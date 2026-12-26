@@ -461,8 +461,15 @@ mod tests {
             let res = app.clone().oneshot(from(ip)?).await?;
             assert_eq!(res.status(), StatusCode::OK, "{ip}");
         }
-        let res = app.oneshot(from("2001:db8::3")?).await?;
+        let res = app.clone().oneshot(from("2001:db8::3")?).await?;
         assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS, "same /64");
+
+        // A private address is a proxy or local machine, never limited: well
+        // past the quota, still served.
+        for _ in 0..5 {
+            let res = app.clone().oneshot(from("10.0.0.5")?).await?;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
         Ok(())
     }
 

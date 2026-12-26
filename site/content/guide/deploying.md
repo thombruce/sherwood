@@ -16,7 +16,7 @@ Logs go to stderr, filtered by `$RUST_LOG` (default `info`): startup, one line p
 
 Behind a proxy that puts the client's address in a header, set `$TRUSTED_PROXY_HEADER` to that header (`Fly-Client-IP` on Fly.io) so request logs and `sherwood::ClientIp` see the real client rather than the proxy. Set it only if every request comes through that proxy: on a server reachable directly, anyone could forge the header. Unset, the connection's own address is used. The header's last value is taken, which is right for exactly one proxy; prefer a single-value header like `Fly-Client-IP` over `X-Forwarded-For` (on Fly, its last entry is the app's own address).
 
-HTTP requests are rate-limited per client: `$RATE_LIMIT` a minute (default 600, with a burst of as many; `off` disables). A client over it gets `429 Too Many Requests` with a `Retry-After`. Clients are told apart by address (IPv6 by /64), so behind a proxy set `$TRUSTED_PROXY_HEADER` too, or every visitor shares the proxy's address and one limit.
+HTTP requests are rate-limited per client: `$RATE_LIMIT` a minute, sustained, after a burst of as many (default 600; `off` disables). A client over it gets `429 Too Many Requests` with a `Retry-After`. Clients are told apart by address (IPv6 by /64), and only public addresses are limited: a private, loopback or CGNAT address is a proxy or your own machine. So behind a proxy, set `$TRUSTED_PROXY_HEADER`; without it nothing is limited, and the server logs a warning once.
 
 ## As static files
 

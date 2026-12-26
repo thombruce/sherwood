@@ -253,15 +253,6 @@ impl Site {
             let limiter = rate_limit::limiter(per_minute);
             tokio::spawn(rate_limit::sweep(limiter.clone()));
             self.rate_limiter = Some(limiter);
-            // Fly sets FLY_APP_NAME. Behind its proxy every connection comes
-            // from the proxy, so without the header all visitors share one
-            // limit.
-            if self.trusted_proxy_header.is_none() && std::env::var_os("FLY_APP_NAME").is_some() {
-                tracing::warn!(
-                    "running on Fly without TRUSTED_PROXY_HEADER: every visitor shares the \
-                     proxy's address and one rate limit; set TRUSTED_PROXY_HEADER=Fly-Client-IP"
-                );
-            }
         }
         let content = self.load()?;
         let app = self.router(&content);
@@ -345,8 +336,8 @@ fn parse_trusted_proxy_header(value: Option<String>) -> Result<Option<HeaderName
         .transpose()
 }
 
-// `$RATE_LIMIT`: unset is 600 a minute; `off` or 0 disables. Fails on
-// anything else that isn't a whole number.
+// `$RATE_LIMIT`: unset is 600 a minute; `off` (any case) or 0 disables. Fails
+// on anything else that isn't a whole number in range.
 fn parse_rate_limit(value: Option<&str>) -> Result<Option<NonZeroU32>, Error> {
     const DEFAULT: NonZeroU32 = match NonZeroU32::new(600) {
         Some(n) => n,
@@ -354,10 +345,12 @@ fn parse_rate_limit(value: Option<&str>) -> Result<Option<NonZeroU32>, Error> {
     };
     match value.map(str::trim) {
         None | Some("") => Ok(Some(DEFAULT)),
-        Some("off") => Ok(None),
+        Some(off) if off.eq_ignore_ascii_case("off") => Ok(None),
         Some(n) => n.parse::<u32>().map(NonZeroU32::new).map_err(|_| {
             Error::Config(format!(
-                "RATE_LIMIT: {n:?} isn't a number of requests a minute, or off"
+                "RATE_LIMIT: {n:?} isn't off or a whole number of requests a minute \
+                 (0 to {})",
+                u32::MAX
             ))
         }),
     }
@@ -473,9 +466,13 @@ mod tests {
         assert!(matches!(limit(Some("")), Ok(Some(n)) if n.get() == 600));
         assert!(matches!(limit(Some("120")), Ok(Some(n)) if n.get() == 120));
         assert!(matches!(limit(Some("off")), Ok(None)));
+        assert!(matches!(limit(Some(" OFF ")), Ok(None)));
         assert!(matches!(limit(Some("0")), Ok(None)));
         assert!(matches!(limit(Some("lots")), Err(Error::Config(_))));
         assert!(matches!(limit(Some("-5")), Err(Error::Config(_))));
+        assert!(
+            matches!(limit(Some("99999999999")), Err(Error::Config(m)) if m.contains("4294967295"))
+        );
     }
 
     #[test]

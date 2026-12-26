@@ -157,12 +157,15 @@ before the guestbook (or any site with accounts) is deployed.
    the last value of the header `$TRUSTED_PROXY_HEADER` names (one proxy hop;
    `Fly-Client-IP` on Fly). None is trusted by default, since on a server not
    behind that proxy anyone could forge it. Request logs carry the client.
-2. **Default HTTP limit** ✅. `$RATE_LIMIT` requests a minute per client
-   (default 600, a burst of as many; `off` disables), keyed by IPv4 address or
-   IPv6 /64, refused with 429 and `Retry-After`, built on `governor` directly
-   (one dependency for HTTP and, later, SSH; `tower_governor` added little).
-   On Fly without a trusted header every visitor shares the proxy's address,
-   so `serve` warns there.
+2. **Default HTTP limit** ✅ (#20). `$RATE_LIMIT` requests a minute per
+   client, sustained, after a burst of as many (default 600; `off` disables),
+   keyed by IPv4 address or IPv6 /64, refused with 429 and `Retry-After`,
+   built on `governor` directly (one dependency for HTTP and, later, SSH;
+   `tower_governor` added little). Only public addresses are limited:
+   whatever the platform, a proxy or load balancer connects from a private,
+   loopback or CGNAT address, so without a trusted header nothing is limited
+   (and the server warns once) rather than every visitor sharing one bucket.
+   A missed setting costs protection, not availability.
 3. **SSH limits.** A cap on connections per IP, and on failed auth attempts
    (russh's `max_auth_attempts`/`auth_rejection_time`), which only matter once
    SSH keys sign people in (stage 5). Behind Fly, SSH also sees Fly's proxy:
