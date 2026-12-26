@@ -67,4 +67,6 @@ exit = "deny"
 as_conversions = "deny"
 
 [dev-dependencies]
+# Paused time, so the screen-timeout test needn't wait 10 seconds.
+tokio = { version = "1.53.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }

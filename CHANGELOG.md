@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content) to ratatui `Text`, which may capture site state. The route's nav
   entry gets an SSH key; the screen loads when opened and `r` reloads it. An
   error or a 10-second timeout is logged and shown as a message. An
-  unregistered path or a second screen for one route fails `load`.
+  unregistered path or a second screen for one route fails `load`; a screen
+  without a nav entry (unreachable over SSH) logs a warning.
 - `sherwood::ScreenContext`.
 
 ## [0.10.0-alpha.6] - 2026-12-26

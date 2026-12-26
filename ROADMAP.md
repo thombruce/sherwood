@@ -152,6 +152,13 @@ the model would only have served read-only pages. A separate screen mirrors
 layouts (HTML and terminal versions side by side, as ratatui `Text`), and
 keeps forms on the web.
 
+Known limit: russh runs a session's handlers one at a time and only sends
+their output once a handler returns, so a slow screen holds that session
+(not others) until it loads or times out, with no "Loading…" in between.
+Reloads requested within a second of a load are dropped, so impatient
+presses don't queue more loads. The fix, if screens get slow in practice:
+load in a spawned task and redraw through a russh `Handle`.
+
 Still open: input in the terminal (signing the book over SSH, stage 5).
 
 ### 6. Rate limiting

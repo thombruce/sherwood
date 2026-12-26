@@ -279,6 +279,12 @@ impl Site {
             if !seen.insert(*path) {
                 return Err(format!("route {path} is given more than one screen"));
             }
+            // Over SSH a screen is opened by its nav key, so without a nav
+            // entry it can't be reached. Not an error: the entry may be added
+            // later, or the screen kept for a future frontend.
+            if !self.nav.iter().any(|(nav, _, _)| nav == path) {
+                tracing::warn!("screen {path} has no nav entry (Site::nav), so SSH can't reach it");
+            }
         }
         Ok(())
     }

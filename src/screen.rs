@@ -51,3 +51,39 @@ pub async fn load(screen: &ScreenFn, path: &str, content: Arc<Content>) -> Text<
     tracing::error!("screen {path}: {failure}");
     Text::from("This page can't be reached right now. Press r to try again.")
 }
+
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
+mod tests {
+    use super::{TIMEOUT, boxed, load};
+    use crate::content::Content;
+    use ratatui::text::Text;
+    use std::sync::Arc;
+
+    fn content() -> Arc<Content> {
+        Arc::new(Content {
+            docs: Vec::new(),
+            listings: Vec::new(),
+            nav: Vec::new(),
+            home: None,
+            layouts: crate::layouts::Layouts::default(),
+        })
+    }
+
+    // Paused time auto-advances, so a screen that never finishes hits the
+    // timeout at once instead of after 10 real seconds.
+    #[tokio::test(start_paused = true)]
+    async fn a_screen_that_hangs_times_out_with_a_message() {
+        let hangs = boxed(|_| async {
+            tokio::time::sleep(TIMEOUT.saturating_mul(6)).await;
+            Ok::<_, String>(Text::from("too late"))
+        });
+        let started = tokio::time::Instant::now();
+        let text = load(&hangs, "/slow", content()).await;
+        assert_eq!(started.elapsed(), TIMEOUT, "cut off at the timeout");
+        let shown: String = text.lines.iter().map(ToString::to_string).collect();
+        assert!(shown.contains("can't be reached right now"), "{shown}");
+    }
+}

@@ -58,7 +58,7 @@ Site::new(&CONTENT)
     .nav("/hello", "Hello", 2)
 ```
 
-Over SSH, the route's nav entry then gets a key. Its screen loads when opened, and `r` reloads it. The function can capture your own state (a database pool) like a route, and receives a `ScreenContext` with the site's `content`. If it returns an error, or takes longer than 10 seconds, the error is logged and the visitor sees a short message instead. Forms stay on the web: a screen is read-only. The path must be a registered route given one screen, or the site fails to load.
+Over SSH, the route's nav entry then gets a key. Its screen loads when opened, and `r` reloads it. The function can capture your own state (a database pool) like a route, and receives a `ScreenContext` with the site's `content`. If it returns an error, or takes longer than 10 seconds, the error is logged and the visitor sees a short message instead. The time limit can only interrupt the function at an `.await`, so keep blocking work (a synchronous database driver, a long computation) in `tokio::task::spawn_blocking`. Over SSH, a screen opens by its nav entry's key: give it one with `Site::nav`, or it can't be reached (the site warns at startup). Forms stay on the web: a screen is read-only. The path must be a registered route given one screen, or the site fails to load.
 
 ## Rate limits
 

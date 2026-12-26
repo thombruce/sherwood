@@ -87,6 +87,7 @@ impl Server for AppServer {
             content: self.content.clone(),
             screens: Arc::clone(&self.screens),
             route_text: Text::default(),
+            loaded_at: None,
             size: (80, 24),
             term: None,
             app: App::new(self.content.home.unwrap_or(0)),
@@ -101,8 +102,9 @@ type Term = Terminal<CrosstermBackend<Vec<u8>>>;
 struct Conn {
     content: Arc<Content>,
     screens: Screens,
-    // The open route screen's text, as last loaded.
+    // The open route screen's text, as last loaded, and when that load ended.
     route_text: Text<'static>,
+    loaded_at: Option<std::time::Instant>,
     size: (u16, u16),
     term: Option<Term>,
     app: App,
@@ -353,7 +355,6 @@ impl Handler for Conn {
             }
         }
         if self.app.needs_load {
-            self.app.needs_load = false;
             self.load_route().await;
             dirty = true;
         }
@@ -367,11 +368,29 @@ impl Handler for Conn {
 impl Conn {
     // Load the open route screen's text from the site.
     async fn load_route(&mut self) {
+        self.app.needs_load = false;
         let Screen::Route(idx) = self.app.screen else {
             return;
         };
         if let Some((path, screen)) = self.screens.get(idx) {
             self.route_text = screen::load(screen, path, Arc::clone(&self.content)).await;
+            self.loaded_at = Some(std::time::Instant::now());
+        }
+    }
+
+    // A reload, unless one just finished. russh runs this session's handlers
+    // one at a time, so keys pressed during a slow load arrive right after it;
+    // without this, each impatient `r` would queue another full load.
+    // ponytail: the session still waits on a slow load (up to screen.rs's
+    // timeout) with no "Loading…": output written mid-handler only reaches
+    // the client after the handler returns. Loading in a spawned task that
+    // redraws through a russh Handle would fix that.
+    fn reload(&mut self) {
+        let settled = self
+            .loaded_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1));
+        if settled {
+            self.app.needs_load = true;
         }
     }
 
@@ -470,7 +489,7 @@ impl Conn {
             // A route screen: reload, or back home (it's reached from the root).
             Screen::Route(_) => match b {
                 b' ' => self.app.scroll_down(step),
-                b'r' => self.app.needs_load = true,
+                b'r' => self.reload(),
                 b'h' | b'b' | 0x1b => self.app.go_home(),
                 _ => return false,
             },
@@ -881,6 +900,7 @@ mod tests {
             content: Arc::new(c),
             screens,
             route_text: Text::default(),
+            loaded_at: None,
             size: (80, 24),
             term: None,
             app: App::new(0),
@@ -908,13 +928,34 @@ mod tests {
         c.load_route().await;
         assert_eq!(c.route_text, Text::from("entries, load 0"));
 
-        assert!(c.handle_key(b'r'));
+        assert!(!c.app.needs_load, "loading clears the request");
+
+        // An `r` that arrives straight after a load queued up during it, so
+        // it's dropped; one pressed a second or more later reloads.
+        c.handle_key(b'r');
+        assert!(!c.app.needs_load, "too soon after a load");
+        c.loaded_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(2));
+        c.handle_key(b'r');
         assert!(c.app.needs_load, "r asks for a reload");
         c.load_route().await;
         assert_eq!(c.route_text, Text::from("entries, load 1"));
 
         assert!(c.handle_key(b'h'));
         assert!(matches!(c.app.screen, Screen::Doc(0)), "h goes home");
+    }
+
+    #[tokio::test]
+    async fn a_route_screen_draws_its_text_and_footer() {
+        let mut c = conn(book_screens(false));
+        c.handle_key(b'o');
+        c.load_route().await;
+        let mut term = Terminal::new(TestBackend::new(60, 8)).unwrap_or_else(|e| match e {});
+        let (content, screens, text) = (c.content.as_ref(), c.screens.as_slice(), &c.route_text);
+        term.draw(|f| ui(f, &mut c.app, content, screens, text))
+            .unwrap_or_else(|e| match e {});
+        let screen = term.backend().to_string();
+        assert!(screen.contains("entries, load 0"), "{screen}");
+        assert!(screen.contains("[r]\u{a0}refresh"), "{screen}");
     }
 
     #[tokio::test]
