@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0-alpha.7] - 2026-12-26
+
+Registered routes can open over SSH (ROADMAP.md step 5), read-only.
+
 ### Added
 
 - `Site::screen(path, f)`: a terminal version of a registered route, so it
