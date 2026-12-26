@@ -51,20 +51,7 @@ pub async fn serve(
     screens: Screens,
     identity: Option<IdentityFn>,
 ) -> std::io::Result<()> {
-    let config = Arc::new(Config {
-        keys: vec![host_key(host_key_pem)?],
-        // Never offer passwords, so clients don't prompt for one: visitors
-        // authenticate by key, or not at all (keyboard-interactive, accepted
-        // silently as anonymous).
-        methods: MethodSet::from(&[MethodKind::PublicKey, MethodKind::KeyboardInteractive][..]),
-        // Rejections are padded to a constant time so password checks don't
-        // leak by timing; there are none here. Rejecting "none" is just the
-        // nudge to offer keys, and each unlinked key a visitor's client tries
-        // costs this, so keep it short.
-        auth_rejection_time: Duration::from_millis(100),
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        ..Config::default()
-    });
+    let config = Arc::new(config(host_key(host_key_pem)?, identity.is_some()));
 
     // Bind first so "listening" is only logged once it's true.
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -75,6 +62,37 @@ pub async fn serve(
         identity,
     };
     server.run_on_socket(config, &listener).await
+}
+
+// Auth attempts one connection may make when visitors are identified by key:
+// "none" is rejected first, then each unlinked key a client tries, before it
+// falls back to keyboard-interactive. russh disconnects at the cap, so it must
+// cover a well-stocked SSH agent; it also bounds the identity lookups one
+// connection can trigger.
+const MAX_AUTH_ATTEMPTS: usize = 32;
+
+// The server's russh configuration. `identified`: a `Site::ssh_identity`
+// lookup is set.
+fn config(host_key: PrivateKey, identified: bool) -> Config {
+    Config {
+        keys: vec![host_key],
+        // Never offer passwords, so clients don't prompt for one: visitors
+        // authenticate by key, or not at all (keyboard-interactive, accepted
+        // silently as anonymous).
+        methods: MethodSet::from(&[MethodKind::PublicKey, MethodKind::KeyboardInteractive][..]),
+        // Rejections are padded to a constant time so password checks don't
+        // leak by timing; there are none here. Rejecting "none" is just the
+        // nudge to offer keys, and each unlinked key a visitor's client tries
+        // costs this, so keep it short.
+        auth_rejection_time: Duration::from_millis(100),
+        auth_rejection_time_initial: Some(Duration::ZERO),
+        max_auth_attempts: if identified {
+            MAX_AUTH_ATTEMPTS
+        } else {
+            Config::default().max_auth_attempts
+        },
+        ..Config::default()
+    }
 }
 
 // The SSH host key from $SSH_HOST_KEY (an OpenSSH-format private key) so the
@@ -1025,6 +1043,96 @@ mod tests {
         let kbd = stranger.auth_keyboard_interactive("x", "", None).await;
         assert!(matches!(kbd, Ok(Auth::Accept)));
         assert_eq!(stranger.user, None);
+        Ok(())
+    }
+
+    // A real server on a free local port, run through russh with `config`,
+    // whose identity lookup knows only `linked`.
+    async fn serve_identified(
+        linked: &russh::keys::PublicKey,
+    ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
+        use russh::server::Server;
+        let linked = crate::identity::SshKey::from_public(linked)?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let mut server = super::AppServer {
+            content: Arc::new(content()),
+            screens: Arc::new(Vec::new()),
+            identity: Some(crate::identity::boxed(move |key: crate::SshKey| {
+                let known = key == linked;
+                async move { Ok::<_, String>(known.then(|| "ada".to_owned())) }
+            })),
+        };
+        let host_key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+        let config = Arc::new(super::config(host_key, true));
+        tokio::spawn(async move { server.run_on_socket(config, &listener).await });
+        Ok(addr)
+    }
+
+    struct Client;
+
+    impl russh::client::Handler for Client {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _: &russh::keys::PublicKey,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    // `n` fresh keys a visitor's agent might hold, none of them linked.
+    fn unlinked(n: usize) -> Result<Vec<russh::keys::PrivateKey>, russh::keys::ssh_key::Error> {
+        (0..n)
+            .map(|_| {
+                russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            })
+            .collect()
+    }
+
+    // Through russh's own client and server sequencing (probe, signature,
+    // attempt cap), unlike the handler-level tests: a visitor whose agent
+    // holds a dozen unlinked keys still gets in anonymously, and one whose
+    // linked key comes after them is signed in.
+    #[tokio::test]
+    async fn a_dozen_unlinked_keys_still_get_in_over_real_ssh() -> TestResult {
+        use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+        use russh::keys::PrivateKeyWithHashAlg;
+        let ada =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+        let addr = serve_identified(ada.public_key()).await?;
+        let try_keys = async |keys: Vec<russh::keys::PrivateKey>| -> Result<client::Handle<Client>, Box<dyn std::error::Error>> {
+            let mut session = client::connect(Arc::new(client::Config::default()), addr, Client).await?;
+            assert!(!session.authenticate_none("visitor").await?.success(), "none refused");
+            for key in keys {
+                let attempt = PrivateKeyWithHashAlg::new(Arc::new(key), None);
+                let result = session.authenticate_publickey("visitor", attempt).await?;
+                assert!(matches!(result, AuthResult::Failure { .. }), "unlinked key refused");
+            }
+            Ok(session)
+        };
+
+        // Twelve unlinked keys, then the anonymous way in.
+        let mut session = try_keys(unlinked(12)?).await?;
+        let anonymous = session
+            .authenticate_keyboard_interactive_start("visitor", None)
+            .await?;
+        assert!(matches!(
+            anonymous,
+            KeyboardInteractiveAuthResponse::Success
+        ));
+
+        // Twelve unlinked keys, then the linked one.
+        let mut session = try_keys(unlinked(12)?).await?;
+        let ada = PrivateKeyWithHashAlg::new(Arc::new(ada), None);
+        assert!(
+            session
+                .authenticate_publickey("not-ada", ada)
+                .await?
+                .success()
+        );
         Ok(())
     }
 

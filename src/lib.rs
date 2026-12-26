@@ -220,7 +220,7 @@ impl Site {
     // Screens see it as `ScreenContext::user`. Without this, SSH is anonymous
     // as before; with it, clients offer their keys, an unlinked one is
     // passed over, and a visitor with no linked key is still let in,
-    // anonymously. A failed or slow (5s) lookup is logged and treated as
+    // anonymously. A failed or slow (2s) lookup is logged and treated as
     // anonymous. Calling this again replaces the lookup.
     #[must_use]
     pub fn ssh_identity<F, Fut, E>(mut self, identify: F) -> Self

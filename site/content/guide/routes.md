@@ -72,7 +72,12 @@ Site::new(&CONTENT)
 
 Store keys as `SshKey::parse` gives them (`key.openssh()`: the algorithm and key, without the comment), which is also how the lookup receives them, so a pasted `.pub` line matches. Sherwood stores nothing itself.
 
-Visitors without a linked key still get in, anonymously, and are never asked for a password. Only the key counts: the login name (`ssh ada@…`) is the client's choice and is ignored. A lookup that fails or takes over 5 seconds is logged, and the visitor carries on anonymously. Without `ssh_identity`, SSH stays anonymous for everyone.
+Visitors without a linked key still get in, anonymously, and are never asked for a password. Only the key counts: the login name (`ssh ada@…`) is the client's choice and is ignored. A lookup that fails or takes over 2 seconds is logged, and the visitor carries on anonymously. Without `ssh_identity`, SSH stays anonymous for everyone.
+
+Two things change for visitors once you add it:
+
+- **Scripted access.** Anonymous visitors get in through keyboard-interactive authentication with no prompts. Clients that turn that off, like `ssh -o BatchMode=yes`, are refused unless their key is linked.
+- **What you learn.** A client proves each key it tries, and your lookup sees every one, linked or not. Treat them as you would any personal data: don't store or log keys that aren't linked. Up to 31 keys are tried per connection, which covers a well-stocked SSH agent.
 
 ## Rate limits
 

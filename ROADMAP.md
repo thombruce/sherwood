@@ -140,6 +140,9 @@ below and in Findings.
   next, and a visitor with none linked ends at keyboard-interactive, accepted
   silently as anonymous. Passwords are never offered. The SSH login name is
   client-chosen and ignored. Without a hook, SSH is anonymous as before.
+  With one, the auth-attempt cap is 32 per connection (russh disconnects at
+  it; "none" and each unlinked key count), and clients without
+  keyboard-interactive (`BatchMode=yes`) need a linked key.
 
 ### 5. Dynamic pages over SSH
 

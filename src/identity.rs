@@ -23,7 +23,13 @@ impl SshKey {
     /// # Errors
     /// The text isn't an OpenSSH public key.
     pub fn parse(line: &str) -> Result<Self, String> {
-        PublicKey::from_openssh(line.trim())
+        let line = line.trim();
+        // One key at a time: a second line would otherwise be read as the
+        // first key's comment and silently dropped.
+        if line.contains(['\n', '\r']) {
+            return Err("Paste one key at a time.".to_owned());
+        }
+        PublicKey::from_openssh(line)
             .map_err(|_| "That isn't an SSH public key.".to_owned())
             .and_then(|key| Self::from_public(&key))
     }
@@ -69,8 +75,9 @@ where
     })
 }
 
-// Longest a lookup may take before the visitor carries on anonymously.
-const TIMEOUT: Duration = Duration::from_secs(5);
+// Longest a lookup may take before the visitor carries on anonymously. Each
+// key a client tries waits up to this, so keep it short.
+const TIMEOUT: Duration = Duration::from_secs(2);
 
 // Who holds `key`, per the site; None if no one (or the lookup failed, which
 // is logged), so the visitor carries on anonymously.
@@ -134,6 +141,10 @@ mod tests {
             bare.fingerprint()
         );
         assert!(SshKey::parse("not a key").is_err());
+        assert_eq!(
+            SshKey::parse(&format!("{key}\n{key}")),
+            Err("Paste one key at a time.".to_owned())
+        );
         assert!(SshKey::parse("").is_err());
         Ok(())
     }
