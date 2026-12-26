@@ -41,6 +41,7 @@ use tracing_subscriber::filter::LevelFilter;
 mod assets;
 mod client_ip;
 pub mod content;
+mod frame;
 mod identity;
 mod input;
 pub mod layouts;
@@ -53,6 +54,7 @@ mod view;
 
 pub use client_ip::ClientIp;
 pub use content::Content;
+pub use frame::FrameRequest;
 pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
 pub use routes::SiteContent;
@@ -158,6 +160,8 @@ pub struct Site<S = ()> {
     actions: Vec<(&'static str, Action, screen::ActionFn<S>)>,
     // Who holds an SSH key, from `ssh_identity`.
     identity: Option<identity::IdentityFn<S>>,
+    // The per-request part of every page's nav, from `frame`.
+    frame: Option<frame::FrameFn<S>>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -189,6 +193,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             screens: Vec::new(),
             actions: Vec::new(),
             identity: None,
+            frame: None,
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
@@ -269,6 +274,24 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         E: fmt::Display,
     {
         self.identity = Some(identity::boxed(identify));
+        self
+    }
+
+    // Add a per-request part to every page's nav, after the content's links:
+    // "Signed in as ada · Log out", say. `frame` gets a `FrameRequest` (the
+    // site's state, the path, and request extensions such as axum-login's
+    // `AuthSession`) and returns markup, or None for nothing. It runs for
+    // every page: content pages (spliced into their startup rendering), the
+    // 404, and handlers' `page()` (through `SiteContent`). A hook taking over
+    // 2s is logged and left out. Not in static exports. Calling this again
+    // replaces the hook.
+    #[must_use]
+    pub fn frame<F, Fut>(mut self, frame: F) -> Self
+    where
+        F: Fn(FrameRequest<S>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<maud::Markup>> + Send + 'static,
+    {
+        self.frame = Some(frame::boxed(frame));
         self
     }
 
@@ -402,15 +425,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
 
     // The HTTP router for loaded content.
     pub fn router(&self, content: &Arc<Content>) -> Router {
-        routes::app(
-            self.state.clone(),
-            content,
-            &self.routes,
-            &self.layers,
-            &self.route_limits,
-            self.trusted_proxy_header.clone(),
-            self.rate_limiter.clone(),
-        )
+        routes::app(self, content)
     }
 
     /// Load content, then serve HTTP on `$PORT` (default 3000) and SSH on
@@ -491,20 +506,21 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let pages = content
             .docs
             .iter()
-            .map(|doc| (&doc.path, view::doc_page(doc, &content)))
-            .chain(
-                content
-                    .listings
-                    .iter()
-                    .map(|listing| (&listing.path, view::listing_page(listing, &content))),
-            );
+            .map(|doc| (&doc.path, view::doc_page(doc, &content, view::Frame::None)))
+            .chain(content.listings.iter().map(|listing| {
+                let html = view::listing_page(listing, &content, view::Frame::None);
+                (&listing.path, html)
+            }));
         for (path, html) in pages {
             let page_dir = dir.join(path.trim_start_matches('/'));
             std::fs::create_dir_all(&page_dir)?;
             std::fs::write(page_dir.join("index.html"), html)?;
         }
         std::fs::write(dir.join("style.css"), drizzle_css::CSS_MIN)?;
-        std::fs::write(dir.join("404.html"), view::not_found(&content))?;
+        std::fs::write(
+            dir.join("404.html"),
+            view::not_found(&content, view::Frame::None),
+        )?;
         Ok(())
     }
 }
@@ -631,6 +647,9 @@ mod tests {
         assert!(dir.join("index.html").is_file());
         assert!(dir.join("style.css").is_file());
         assert!(dir.join("404.html").is_file());
+        // A static export has no request, so no frame and no marker.
+        let about = std::fs::read_to_string(dir.join("about/index.html"))?;
+        assert!(!about.contains("sherwood:frame"), "{about}");
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

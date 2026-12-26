@@ -623,7 +623,8 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         };
         let app = &mut self.app;
         let content = self.content.as_ref();
-        term.draw(|f| ui(f, app, content, &screens, &route))?;
+        let user = self.user.as_deref();
+        term.draw(|f| ui(f, app, content, &screens, &route, user))?;
         let buf = std::mem::take(term.backend_mut().writer_mut());
         if !buf.is_empty() {
             session.data(channel, buf)?;
@@ -767,6 +768,7 @@ fn ui(
     content: &Content,
     screens: &[&'static str],
     route: &RouteView,
+    user: Option<&str>,
 ) {
     // Body text and footer both depend on which screen we're on.
     let (text, foot_text) = match app.screen {
@@ -790,6 +792,12 @@ fn ui(
                 )
             })
             .unwrap_or_default(),
+    };
+
+    // A visitor recognised by their SSH key sees who they're signed in as.
+    let foot_text = match user {
+        Some(name) => format!("{name}  ·  {foot_text}"),
+        None => foot_text,
     };
 
     // Footer spans the full terminal width (not the reading column) and wraps
@@ -1558,7 +1566,7 @@ mod tests {
         let mut app = App::new(0);
         app.screen = Screen::Route(0);
         let mut term = Terminal::new(TestBackend::new(30, 12)).unwrap_or_else(|e| match e {});
-        term.draw(|f| ui(f, &mut app, &c.content, &[], &view))
+        term.draw(|f| ui(f, &mut app, &c.content, &[], &view, None))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(
@@ -1566,6 +1574,28 @@ mod tests {
             "refusal wrapped, not cut:\n{screen}"
         );
         assert!(screen.contains('_'), "cursor shown:\n{screen}");
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_visitor_sees_their_name_in_the_footer() {
+        let mut c = conn(book_screens(false));
+        c.user = Some("ada".to_owned());
+        let mut term = Terminal::new(TestBackend::new(80, 6)).unwrap_or_else(|e| match e {});
+        let screens = c.screen_paths();
+        let user = c.user.as_deref();
+        term.draw(|f| {
+            ui(
+                f,
+                &mut c.app,
+                &c.content,
+                &screens,
+                &super::RouteView::default(),
+                user,
+            );
+        })
+        .unwrap_or_else(|e| match e {});
+        let screen = term.backend().to_string();
+        assert!(screen.contains("ada  ·  [h]"), "{screen}");
     }
 
     #[test]
@@ -1634,7 +1664,7 @@ mod tests {
             ..super::RouteView::default()
         };
         let (content, screens) = (c.content.as_ref(), c.screen_paths());
-        term.draw(|f| ui(f, &mut c.app, content, &screens, &route))
+        term.draw(|f| ui(f, &mut c.app, content, &screens, &route, None))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(screen.contains("entries, load 0"), "{screen}");
@@ -1812,7 +1842,7 @@ mod tests {
                 app.screen = screen;
                 // TestBackend is infallible, so `match e {}` discharges the Result.
                 let mut term = Terminal::new(TestBackend::new(w, h)).unwrap_or_else(|e| match e {});
-                term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default()))
+                term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default(), None))
                     .unwrap_or_else(|e| match e {});
             }
         }
@@ -1831,7 +1861,7 @@ mod tests {
         };
         let mut app = App::new(0);
         let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap_or_else(|e| match e {});
-        term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default()))
+        term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default(), None))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(
@@ -1865,7 +1895,7 @@ mod tests {
         )?;
         term.hide_cursor()?;
         term.backend_mut().writer_mut().extend_from_slice(CLEAR);
-        term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default()))?;
+        term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default(), None))?;
 
         // Note: ratatui's cell-diff skips space cells matching the empty
         // baseline, so a cursor move can split "Post 0" in the raw ANSI —

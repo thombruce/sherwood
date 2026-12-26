@@ -323,12 +323,16 @@ as planned: `Site::screen` (alpha.7), `Site::ssh_identity` (alpha.8) and
 
 Open:
 
-1. **The page frame can't vary per request.** `page()` renders the same nav
-   for every visitor, so "Log in" or "Signed in as ada · Log out" can't sit
-   in it; the guestbook puts them on `/book`. Shapes to consider: `page()`
-   taking an optional per-request fragment, or a site-registered nav hook
-   given the request's extensions (where `axum-login` puts the user). Ties to
-   step 5, since the TUI frame will need the same.
+1. ~~The page frame can't vary per request.~~ Resolved: `Site::frame(f)`,
+   an async hook given a `FrameRequest` (the site's state, the path, request
+   extensions such as axum-login's `AuthSession`) that returns extra nav
+   markup. Content pages stay rendered at startup, with a marker the
+   request's frame is spliced into; handlers' `page()` takes `&SiteContent`,
+   which runs the hook when extracted; the 404 too. Over SSH the engine
+   shows the signed-in name in the footer. The guestbook's nav reads "Signed
+   in as ada · SSH keys · Log out", and `/book` no longer carries them.
+   Chosen over client-side fetching (JavaScript, a flash, nothing for SSH)
+   and an explicit frame argument to every `page()` call (boilerplate).
 2. ~~Route state is repetitive.~~ Resolved: `Site::with_state(&CONTENT,
    state)` makes `Site<S>`, and the site's state is the router's state, so
    routes are plain axum handlers taking `State<S>` (and `FromRef` parts of
@@ -367,11 +371,11 @@ none it couldn't remove: every engine gap it hit became an engine change. So
 the question is now when to publish, and it's thombruce/thombruce.com#28's to
 answer. What bears on it:
 
-- **One open finding would change public API:** the per-request page frame
-  (finding 1) changes how `page()` and the nav are built. Route state
-  (finding 2) did, and is settled (`Site<S>`). Anything else on the roadmap (forms,
-  interactive screens, SSH limits, Drizzle as an optional feature) can land
-  as additions.
+- **No open finding would change public API.** Route state (finding 2,
+  `Site<S>`) and the per-request frame (finding 1, `Site::frame`, `page()`
+  taking `&SiteContent`) did, and are settled. Everything else on the
+  roadmap (forms, interactive screens, SSH limits, Drizzle as an optional
+  feature) can land as additions.
 - **Pre-1.0 allows breaking minors** (0.11 after 0.10), so publishing doesn't
   lock the API. But each break costs every site a migration, and today there
   are only two, both ours: changes are cheapest now.
@@ -380,6 +384,5 @@ answer. What bears on it:
   `export`; `load` and `router`, used for testing a site, are only in the
   code's comments, worth a short "Testing" page before publishing.
 
-Recommendation: settle finding 1 too (a PR, with the guestbook and
-thombruce.com migrated alongside), then publish 0.10.0. If publishing sooner
-matters more, publish now and make it 0.11.
+Recommendation: with both settled, write the short "Testing" guide page
+(`load`, `router`, `SiteContent::new`), then publish 0.10.0.

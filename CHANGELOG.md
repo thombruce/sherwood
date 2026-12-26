@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::frame(f)`: a per-request part of every page's nav, after the
+  content's links ("Signed in as ada · Log out"). `f` is an async function
+  from a `FrameRequest` (the site's state, the path, and request extensions
+  such as axum-login's `AuthSession`) to markup, or `None`. It shows on
+  content pages (rendered at startup, the frame spliced in per request),
+  handlers' `page()`, and the 404; a hook taking over 2s is logged and left
+  out; static exports have none.
+- `sherwood::FrameRequest`; `SiteContent::new(content)`, for calling a
+  handler directly in a test.
+- Over SSH, a visitor recognised by their key sees their name in the footer.
+
+### Changed
+
+- **Breaking:** `page(title, body, content)` takes `&SiteContent` (which
+  carries the request's frame) instead of `&Content`. Calls passing a
+  handler's `&content` compile unchanged; helpers typed `content: &Content`
+  that call `page()` change to `&SiteContent`.
+- **Breaking:** `SiteContent`'s field is private; build one with
+  `SiteContent::new`.
+
 ## [0.10.0-alpha.10] - 2026-12-26
 
 A site can have its own state (`Site::with_state`), and routes are plain axum
