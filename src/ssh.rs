@@ -24,7 +24,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Text;
+use ratatui::text::{Line, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::{Frame, TerminalOptions, Viewport};
 use russh::keys::{PrivateKey, ssh_key};
@@ -34,12 +34,26 @@ use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 
 use crate::content::{Content, Doc, Listing, NavLink, Target};
 use crate::identity::{self, IdentityFn};
+use crate::input::{Decoder, Key, LineInput};
 use crate::layouts;
 use crate::markdown;
-use crate::screen::{self, ScreenFn};
+use crate::screen::{self, Action, ActionFn, Outcome, ScreenContext, ScreenFn};
 
 // The site's route screens, by path, shared by every connection.
 pub type Screens = Arc<Vec<(&'static str, ScreenFn)>>;
+
+// The site's screen actions, by path.
+pub type Actions = Arc<Vec<(&'static str, Action, ActionFn)>>;
+
+// What the site added to the SSH frontend beyond its content.
+pub struct Extras {
+    pub screens: Screens,
+    pub actions: Actions,
+    pub identity: Option<IdentityFn>,
+}
+
+// Longest line a visitor can type into an action's prompt.
+const MAX_INPUT_CHARS: usize = 1000;
 
 // Clear the screen and home the cursor (erase display, cursor to top-left).
 const CLEAR: &[u8] = b"\x1b[2J\x1b[H";
@@ -48,19 +62,14 @@ pub async fn serve(
     addr: SocketAddr,
     host_key_pem: Option<&str>,
     content: Arc<Content>,
-    screens: Screens,
-    identity: Option<IdentityFn>,
+    extras: Extras,
 ) -> std::io::Result<()> {
-    let config = Arc::new(config(host_key(host_key_pem)?, identity.is_some()));
+    let config = Arc::new(config(host_key(host_key_pem)?, extras.identity.is_some()));
 
     // Bind first so "listening" is only logged once it's true.
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("ssh listening on {addr}");
-    let mut server = AppServer {
-        content,
-        screens,
-        identity,
-    };
+    let mut server = AppServer { content, extras };
     server.run_on_socket(config, &listener).await
 }
 
@@ -111,8 +120,7 @@ fn host_key(pem: Option<&str>) -> std::io::Result<PrivateKey> {
 
 struct AppServer {
     content: Arc<Content>,
-    screens: Screens,
-    identity: Option<IdentityFn>,
+    extras: Extras,
 }
 
 impl Server for AppServer {
@@ -121,9 +129,12 @@ impl Server for AppServer {
     fn new_client(&mut self, _peer: Option<SocketAddr>) -> Conn {
         Conn {
             content: self.content.clone(),
-            screens: Arc::clone(&self.screens),
-            identity: self.identity.clone(),
+            screens: Arc::clone(&self.extras.screens),
+            actions: Arc::clone(&self.extras.actions),
+            identity: self.extras.identity.clone(),
             user: None,
+            decoder: Decoder::default(),
+            prompt: None,
             route_text: Text::default(),
             loaded_at: None,
             size: (80, 24),
@@ -140,6 +151,11 @@ type Term = Terminal<CrosstermBackend<Vec<u8>>>;
 struct Conn {
     content: Arc<Content>,
     screens: Screens,
+    actions: Actions,
+    // Bytes to keys, carrying split sequences between reads.
+    decoder: Decoder,
+    // An action's prompt, while the visitor is typing into it.
+    prompt: Option<Prompt>,
     // The site's key lookup, if it has one, and who it found.
     identity: Option<IdentityFn>,
     user: Option<String>,
@@ -162,6 +178,15 @@ enum Screen {
     Doc(usize),
     Listing(usize),
     Route(usize),
+}
+
+// An open action prompt: which action (into `Conn::actions`), what's typed,
+// the site's last refusal, and whether Enter was pressed.
+struct Prompt {
+    action: usize,
+    line: LineInput,
+    problem: Option<String>,
+    submitted: bool,
 }
 
 // What a root nav key opens.
@@ -371,60 +396,53 @@ impl Handler for Conn {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let mut dirty = false;
-        let mut i = 0;
-        while let Some(&b) = data.get(i) {
+        for key in self.decoder.decode(data) {
+            // Ctrl-C and Ctrl-D always quit; q too, unless typing.
+            let quit = matches!(key, Key::CtrlC | Key::CtrlD)
+                || (self.prompt.is_none() && matches!(key, Key::Char('q' | 'Q')));
+            if quit {
+                // Show the cursor again before leaving.
+                session.data(channel, b"\x1b[?25h\r\nBye.\r\n".to_vec())?;
+                session.close(channel)?;
+                return Ok(());
+            }
+            if self.prompt.is_some() {
+                dirty |= self.handle_prompt_key(key);
+                // Submit before anything typed after Enter.
+                if self.prompt.as_ref().is_some_and(|p| p.submitted) {
+                    break;
+                }
+                continue;
+            }
             // A page's worth of scroll, for space / PageUp / PageDown.
             let page = self.app.content_h.max(1);
-            match b {
-                // q, Q, Ctrl-C, Ctrl-D quit.
-                b'q' | b'Q' | 3 | 4 => {
-                    // Show the cursor again before leaving.
-                    session.data(channel, b"\x1b[?25h\r\nBye.\r\n".to_vec())?;
-                    session.close(channel)?;
-                    return Ok(());
+            dirty |= match key {
+                Key::Up => {
+                    self.app.scroll_up(1);
+                    true
                 }
-                // CSI escape sequences: arrows (ESC [ A/B scroll a line) and
-                // PageUp/Down (ESC [ 5~/6~ scroll a page). Scrolling applies on
-                // every screen; a lone ESC (no `[`) falls through to handle_key.
-                // Any other CSI is consumed whole up to its final byte, so its
-                // tail can't leak back in as keystrokes (e.g. Right arrow's `C`
-                // being read as a nav key).
-                // ponytail: a sequence split across TCP reads is still dropped;
-                // add a carry-over buffer for a partial ESC tail if it bites.
-                0x1b if data.get(i.saturating_add(1)) == Some(&b'[') => {
-                    match data.get(i.saturating_add(2)) {
-                        Some(b'A') => self.app.scroll_up(1),
-                        Some(b'B') => self.app.scroll_down(1),
-                        Some(b'5') if data.get(i.saturating_add(3)) == Some(&b'~') => {
-                            self.app.scroll_up(page);
-                            i = i.saturating_add(4);
-                            dirty = true;
-                            continue;
-                        }
-                        Some(b'6') if data.get(i.saturating_add(3)) == Some(&b'~') => {
-                            self.app.scroll_down(page);
-                            i = i.saturating_add(4);
-                            dirty = true;
-                            continue;
-                        }
-                        // Unrecognized: skip params/intermediates (0x20..=0x3f)
-                        // to the final byte (0x40..=0x7e) and consume through it.
-                        _ => {
-                            i = csi_end(data, i);
-                            continue;
-                        }
-                    }
-                    i = i.saturating_add(3);
-                    dirty = true;
+                Key::Down => {
+                    self.app.scroll_down(1);
+                    true
                 }
-                // Everything else is screen-specific (nav keys, digits, paging).
-                _ => {
-                    if self.handle_key(b) {
-                        dirty = true;
-                    }
-                    i = i.saturating_add(1);
+                Key::PageUp => {
+                    self.app.scroll_up(page);
+                    true
                 }
-            }
+                Key::PageDown => {
+                    self.app.scroll_down(page);
+                    true
+                }
+                Key::Esc => self.handle_key(0x1b),
+                Key::Char(c) => {
+                    self.open_action(c) || u8::try_from(c).is_ok_and(|b| self.handle_key(b))
+                }
+                _ => false,
+            };
+        }
+        if self.prompt.as_ref().is_some_and(|p| p.submitted) {
+            self.submit().await;
+            dirty = true;
         }
         if self.app.needs_load {
             self.load_route().await;
@@ -438,6 +456,81 @@ impl Handler for Conn {
 }
 
 impl Conn {
+    // The actions the open route screen offers this visitor, with their index
+    // into `self.actions`: those on its path, minus signed-in-only ones for
+    // an anonymous visitor.
+    fn route_actions(&self) -> Vec<(usize, Action)> {
+        let Screen::Route(idx) = self.app.screen else {
+            return Vec::new();
+        };
+        let Some((path, _)) = self.screens.get(idx) else {
+            return Vec::new();
+        };
+        self.actions
+            .iter()
+            .enumerate()
+            .filter(|(_, (p, action, _))| p == path && (!action.signed_in || self.user.is_some()))
+            .map(|(i, (_, action, _))| (i, *action))
+            .collect()
+    }
+
+    // Open the prompt for the route screen's action on `key`, if it has one.
+    fn open_action(&mut self, key: char) -> bool {
+        let Some((action, _)) = self.route_actions().into_iter().find(|(_, a)| a.key == key) else {
+            return false;
+        };
+        self.prompt = Some(Prompt {
+            action,
+            line: LineInput::new(MAX_INPUT_CHARS),
+            problem: None,
+            submitted: false,
+        });
+        true
+    }
+
+    // A key while typing into a prompt: edit, cancel (Esc) or submit (Enter).
+    fn handle_prompt_key(&mut self, key: Key) -> bool {
+        let Some(prompt) = self.prompt.as_mut() else {
+            return false;
+        };
+        match key {
+            Key::Esc => {
+                self.prompt = None;
+                true
+            }
+            Key::Enter => {
+                prompt.submitted = true;
+                false
+            }
+            other => prompt.line.edit(other),
+        }
+    }
+
+    // Send the prompt's text to its action. Done closes the prompt and
+    // reloads the screen; a refusal keeps the prompt open with its message.
+    async fn submit(&mut self) {
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        prompt.submitted = false;
+        let Some((path, _, act)) = self.actions.get(prompt.action) else {
+            self.prompt = None;
+            return;
+        };
+        let ctx = ScreenContext {
+            content: Arc::clone(&self.content),
+            user: self.user.clone(),
+        };
+        match screen::act(act, path, ctx, prompt.line.text().to_owned()).await {
+            Outcome::Done => {
+                self.prompt = None;
+                self.app.needs_load = true;
+                self.load_route().await;
+            }
+            Outcome::Rejected(problem) => prompt.problem = Some(problem),
+        }
+    }
+
     // Load the open route screen's text from the site.
     async fn load_route(&mut self) {
         self.app.needs_load = false;
@@ -493,13 +586,29 @@ impl Conn {
 
     // Draw the UI and flush the accumulated ANSI down the channel.
     fn render(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), russh::Error> {
+        let route = RouteView {
+            text: self.route_text.clone(),
+            actions: self
+                .route_actions()
+                .into_iter()
+                .map(|(_, action)| (action.key, action.label))
+                .collect(),
+            prompt: self.prompt.as_ref().map(|prompt| PromptView {
+                label: self
+                    .actions
+                    .get(prompt.action)
+                    .map_or("", |(_, a, _)| a.prompt),
+                text: prompt.line.text().to_owned(),
+                problem: prompt.problem.clone(),
+            }),
+        };
         let Some(term) = self.term.as_mut() else {
             return Ok(());
         };
         let app = &mut self.app;
         let content = self.content.as_ref();
-        let (screens, route_text) = (self.screens.as_slice(), &self.route_text);
-        term.draw(|f| ui(f, app, content, screens, route_text))?;
+        let screens = self.screens.as_slice();
+        term.draw(|f| ui(f, app, content, screens, &route))?;
         let buf = std::mem::take(term.backend_mut().writer_mut());
         if !buf.is_empty() {
             session.data(channel, buf)?;
@@ -583,18 +692,6 @@ impl Conn {
     }
 }
 
-// Given `start` at the ESC of a `ESC [ …` sequence, return the index just past
-// the sequence's final byte. CSI params/intermediates are 0x20..=0x3f; the final
-// byte is 0x40..=0x7e. If the chunk ends mid-sequence, returns the end (drop it).
-fn csi_end(data: &[u8], start: usize) -> usize {
-    let mut j = start.saturating_add(2); // skip ESC and '['
-    while matches!(data.get(j), Some(0x20..=0x3f)) {
-        j = j.saturating_add(1);
-    }
-    // j is at the final byte (or past the chunk); consume through it.
-    j.saturating_add(1)
-}
-
 // Map an entry-select key to a 0-based slot on the current list page: '1'-'9'
 // select 0-8, '0' selects the tenth. Anything else is not a selection key.
 fn digit_offset(b: u8) -> Option<usize> {
@@ -633,12 +730,28 @@ const CONTENT_WIDTH: u16 = 80;
 // Max footer height; past this the footer clips rather than squeeze the body.
 const MAX_FOOTER_LINES: u16 = 3;
 
+// What a route screen shows beyond the content: its text, its actions'
+// footer hints, and an open prompt. Owned, so it can be built from the
+// connection before the terminal is borrowed to draw.
+#[derive(Default)]
+struct RouteView {
+    text: Text<'static>,
+    actions: Vec<(char, &'static str)>,
+    prompt: Option<PromptView>,
+}
+
+struct PromptView {
+    label: &'static str,
+    text: String,
+    problem: Option<String>,
+}
+
 fn ui(
     frame: &mut Frame,
     app: &mut App,
     content: &Content,
     screens: &[(&'static str, ScreenFn)],
-    route_text: &Text<'static>,
+    route: &RouteView,
 ) {
     // Body text and footer both depend on which screen we're on.
     let (text, foot_text) = match app.screen {
@@ -651,10 +764,7 @@ fn ui(
                 )
             },
         ),
-        Screen::Route(_) => (
-            route_text.clone(),
-            "[r] refresh  [h] home  [space] scroll  [q] quit".to_owned(),
-        ),
+        Screen::Route(_) => (route.text.clone(), route_footer(route)),
         Screen::Listing(idx) => content
             .listings
             .get(idx)
@@ -677,12 +787,33 @@ fn ui(
     let foot_h = u16::try_from(footer.line_count(frame.area().width))
         .unwrap_or(u16::MAX)
         .min(MAX_FOOTER_LINES);
-    let [main, foot] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(foot_h)]).areas(frame.area());
-    // Only the body is held to a centered max-width reading column.
-    let [body] = Layout::horizontal([Constraint::Max(CONTENT_WIDTH)])
-        .flex(Flex::Center)
-        .areas(main);
+    // An open prompt sits between the body and the footer: its refusal, if
+    // any, above the input line.
+    let prompt = route
+        .prompt
+        .as_ref()
+        .filter(|_| matches!(app.screen, Screen::Route(_)));
+    let prompt_h = prompt.map_or(0, |p| if p.problem.is_some() { 2 } else { 1 });
+    let [main, prompt_area, foot] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(prompt_h),
+        Constraint::Length(foot_h),
+    ])
+    .areas(frame.area());
+    // Only the body (and prompt) is held to a centered max-width reading column.
+    let column = |area| {
+        let [inner] = Layout::horizontal([Constraint::Max(CONTENT_WIDTH)])
+            .flex(Flex::Center)
+            .areas(area);
+        inner
+    };
+    let body = column(main);
+    if let Some(prompt) = prompt {
+        frame.render_widget(
+            prompt_text(prompt, column(prompt_area).width),
+            column(prompt_area),
+        );
+    }
 
     let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
     let lines = u16::try_from(paragraph.line_count(body.width)).unwrap_or(u16::MAX);
@@ -695,6 +826,47 @@ fn ui(
     // Body left-aligned (centered prose reads badly); footer centered.
     frame.render_widget(paragraph.scroll((app.scroll, 0)), body);
     frame.render_widget(footer, foot);
+}
+
+// A route screen's footer: typing keys while a prompt is open; otherwise its
+// actions, then refresh, home, scroll and quit.
+fn route_footer(route: &RouteView) -> String {
+    if route.prompt.is_some() {
+        return "[enter] send  [esc] cancel".to_owned();
+    }
+    let mut out = String::new();
+    for (key, label) in &route.actions {
+        out.push('[');
+        out.push(*key);
+        out.push_str("] ");
+        out.push_str(label);
+        out.push_str("  ");
+    }
+    out.push_str("[r] refresh  [h] home  [space] scroll  [q] quit");
+    out
+}
+
+// The prompt's lines: the site's refusal (bold), then `Label: typed_`,
+// showing the end of what's typed when it's wider than the column.
+fn prompt_text(prompt: &PromptView, width: u16) -> Paragraph<'static> {
+    let mut lines = Vec::new();
+    if let Some(problem) = &prompt.problem {
+        lines.push(Line::styled(
+            problem.clone(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    }
+    let lead = format!("{}: ", prompt.label);
+    let room = usize::from(width)
+        .saturating_sub(lead.chars().count())
+        .saturating_sub(1);
+    let typed: String = {
+        let chars: Vec<char> = prompt.text.chars().collect();
+        let skip = chars.len().saturating_sub(room);
+        chars.into_iter().skip(skip).collect()
+    };
+    lines.push(Line::from(format!("{lead}{typed}_")));
+    Paragraph::new(lines)
 }
 
 // Assign each label a unique nav key: the first of its letters not already
@@ -843,7 +1015,7 @@ fn listing_footer(listing: &Listing, list_page: usize) -> String {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::{
-        App, CLEAR, Conn, Content, Doc, Listing, NavLink, Screen, Screens, Target, Text, csi_end,
+        App, CLEAR, Conn, Content, Doc, Listing, NavLink, Screen, Screens, Target, Text,
         digit_offset, dim, listing_footer, listing_text, nav_footer, nav_keys, ui,
     };
     use crate::content::Entry;
@@ -983,6 +1155,9 @@ mod tests {
         Conn {
             content: Arc::new(c),
             screens,
+            actions: Arc::new(Vec::new()),
+            decoder: crate::input::Decoder::default(),
+            prompt: None,
             identity: None,
             user: None,
             route_text: Text::default(),
@@ -1046,28 +1221,45 @@ mod tests {
         Ok(())
     }
 
-    // A real server on a free local port, run through russh with `config`,
-    // whose identity lookup knows only `linked`.
-    async fn serve_identified(
-        linked: &russh::keys::PublicKey,
+    // A real server on a free local port, run through russh with `config`.
+    async fn serve_with(
+        content: Content,
+        extras: super::Extras,
     ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
         use russh::server::Server;
-        let linked = crate::identity::SshKey::from_public(linked)?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+        let identified = extras.identity.is_some();
         let mut server = super::AppServer {
-            content: Arc::new(content()),
-            screens: Arc::new(Vec::new()),
-            identity: Some(crate::identity::boxed(move |key: crate::SshKey| {
-                let known = key == linked;
-                async move { Ok::<_, String>(known.then(|| "ada".to_owned())) }
-            })),
+            content: Arc::new(content),
+            extras,
         };
         let host_key =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
-        let config = Arc::new(super::config(host_key, true));
+        let config = Arc::new(super::config(host_key, identified));
         tokio::spawn(async move { server.run_on_socket(config, &listener).await });
         Ok(addr)
+    }
+
+    // A lookup that knows only `linked`, as ada.
+    fn knows_only(linked: &russh::keys::PublicKey) -> Result<crate::identity::IdentityFn, String> {
+        let linked = crate::identity::SshKey::from_public(linked)?;
+        Ok(crate::identity::boxed(move |key: crate::SshKey| {
+            let known = key == linked;
+            async move { Ok::<_, String>(known.then(|| "ada".to_owned())) }
+        }))
+    }
+
+    // A server whose identity lookup knows only `linked`.
+    async fn serve_identified(
+        linked: &russh::keys::PublicKey,
+    ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
+        let extras = super::Extras {
+            screens: Arc::new(Vec::new()),
+            actions: Arc::new(Vec::new()),
+            identity: Some(knows_only(linked)?),
+        };
+        serve_with(content(), extras).await
     }
 
     struct Client;
@@ -1136,6 +1328,69 @@ mod tests {
         Ok(())
     }
 
+    // Through a real SSH session (the byte-level `data` handler and its key
+    // decoder): sign in by key, open Book by its nav key, press `s`, and
+    // type a message containing a `q` (a letter here, not quit) and a
+    // character split across two packets; Enter sends it to the action.
+    #[tokio::test]
+    async fn signing_over_real_ssh_reaches_the_action() -> TestResult {
+        use russh::client;
+        use russh::keys::PrivateKeyWithHashAlg;
+        let ada =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+        let signed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let record = Arc::clone(&signed);
+        let mut site_content = content();
+        site_content.nav.push(NavLink {
+            label: "Book".to_owned(),
+            path: "/book".to_owned(),
+            target: None,
+        });
+        let extras = super::Extras {
+            screens: book_screens(false),
+            actions: Arc::new(vec![(
+                "/book",
+                screen::Action::new('s', "sign", "Message").signed_in(),
+                screen::boxed_action(move |ctx: screen::ScreenContext, input: String| {
+                    let record = Arc::clone(&record);
+                    async move {
+                        let by = ctx.user.unwrap_or_default();
+                        record
+                            .lock()
+                            .map_err(|e| e.to_string())?
+                            .push(format!("{by}: {input}"));
+                        Ok::<_, String>(screen::Outcome::Done)
+                    }
+                }),
+            )]),
+            identity: Some(knows_only(ada.public_key())?),
+        };
+        let addr = serve_with(site_content, extras).await?;
+
+        let mut session =
+            client::connect(Arc::new(client::Config::default()), addr, Client).await?;
+        let key = PrivateKeyWithHashAlg::new(Arc::new(ada), None);
+        assert!(session.authenticate_publickey("ada", key).await?.success());
+        let channel = session.channel_open_session().await?;
+        channel
+            .request_pty(false, "xterm", 80, 24, 0, 0, &[])
+            .await?;
+        channel.request_shell(false).await?;
+        // Book's key is `o` (h, a, b are taken); `€` is split mid-character.
+        for chunk in [&b"o"[..], b"s", b"hi q \xe2\x82", b"\xac!\r"] {
+            channel.data_bytes(chunk.to_vec()).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for _ in 0..40 {
+            if !signed.lock().map_err(|e| e.to_string())?.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(*signed.lock().map_err(|e| e.to_string())?, ["ada: hi q €!"]);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn without_ssh_identity_everyone_is_let_straight_in() -> TestResult {
         use russh::server::{Auth, Handler};
@@ -1147,6 +1402,98 @@ mod tests {
         ));
         assert_eq!(c.user, None);
         Ok(())
+    }
+
+    // A conn with the Book screen open, offering a signed-in-only "sign"
+    // action that refuses an empty message and records what it's sent.
+    async fn signing_conn(signed: Arc<std::sync::Mutex<Vec<String>>>) -> Conn {
+        let mut c = conn(book_screens(false));
+        let record = Arc::clone(&signed);
+        c.actions = Arc::new(vec![(
+            "/book",
+            screen::Action::new('s', "sign", "Message").signed_in(),
+            screen::boxed_action(move |ctx: screen::ScreenContext, input: String| {
+                let record = Arc::clone(&record);
+                async move {
+                    if input.trim().is_empty() {
+                        return Ok::<_, String>(screen::Outcome::Rejected("Add a message.".into()));
+                    }
+                    let by = ctx.user.unwrap_or_default();
+                    record
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .push(format!("{by}: {input}"));
+                    Ok(screen::Outcome::Done)
+                }
+            }),
+        )]);
+        c.handle_key(b'o');
+        c.load_route().await;
+        c
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_action_prompts_refuses_and_then_succeeds() -> TestResult {
+        use crate::input::Key;
+        let signed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut c = signing_conn(Arc::clone(&signed)).await;
+
+        // Anonymous: not offered, so `s` doesn't open it.
+        assert!(c.route_actions().is_empty());
+        assert!(!c.open_action('s'));
+
+        c.user = Some("ada".to_owned());
+        assert_eq!(c.route_actions().len(), 1);
+        assert!(c.open_action('s'));
+
+        // An empty message is refused; the prompt stays, with the message.
+        c.handle_prompt_key(Key::Enter);
+        c.submit().await;
+        let prompt = c.prompt.as_ref().ok_or("prompt closed")?;
+        assert_eq!(prompt.problem.as_deref(), Some("Add a message."));
+
+        // `q` is a letter while typing; Enter sends it all.
+        for ch in "quite good".chars() {
+            c.handle_prompt_key(Key::Char(ch));
+        }
+        c.handle_prompt_key(Key::Enter);
+        c.submit().await;
+        assert!(c.prompt.is_none(), "done closes the prompt");
+        assert_eq!(
+            *signed.lock().map_err(|e| e.to_string())?,
+            ["ada: quite good"]
+        );
+        assert_eq!(
+            c.route_text,
+            Text::from("entries, load 1"),
+            "screen reloaded"
+        );
+
+        // Esc cancels without sending.
+        c.open_action('s');
+        c.handle_prompt_key(Key::Char('x'));
+        c.handle_prompt_key(Key::Esc);
+        assert!(c.prompt.is_none());
+        assert_eq!(signed.lock().map_err(|e| e.to_string())?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_route_footer_shows_actions_or_typing_keys() {
+        let mut view = super::RouteView {
+            actions: vec![('s', "sign")],
+            ..super::RouteView::default()
+        };
+        assert_eq!(
+            super::route_footer(&view),
+            "[s] sign  [r] refresh  [h] home  [space] scroll  [q] quit"
+        );
+        view.prompt = Some(super::PromptView {
+            label: "Message",
+            text: "hi".to_owned(),
+            problem: None,
+        });
+        assert_eq!(super::route_footer(&view), "[enter] send  [esc] cancel");
     }
 
     #[test]
@@ -1192,8 +1539,12 @@ mod tests {
         c.handle_key(b'o');
         c.load_route().await;
         let mut term = Terminal::new(TestBackend::new(60, 8)).unwrap_or_else(|e| match e {});
-        let (content, screens, text) = (c.content.as_ref(), c.screens.as_slice(), &c.route_text);
-        term.draw(|f| ui(f, &mut c.app, content, screens, text))
+        let route = super::RouteView {
+            text: c.route_text.clone(),
+            ..super::RouteView::default()
+        };
+        let (content, screens) = (c.content.as_ref(), c.screens.as_slice());
+        term.draw(|f| ui(f, &mut c.app, content, screens, &route))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(screen.contains("entries, load 0"), "{screen}");
@@ -1222,18 +1573,6 @@ mod tests {
             nav_footer(&links, &[]),
             "[h] home  [b] blog  [space] scroll  [q] quit"
         );
-    }
-
-    #[test]
-    fn csi_end_consumes_whole_sequences() {
-        // Right arrow ESC[C: final byte at index 2, consumed through it.
-        assert_eq!(csi_end(b"\x1b[C", 0), 3);
-        // Delete ESC[3~: one param then '~' final.
-        assert_eq!(csi_end(b"\x1b[3~", 0), 4);
-        // Modified ESC[5;2~: params '5' ';' '2' then '~'.
-        assert_eq!(csi_end(b"\x1b[5;2~", 0), 6);
-        // Truncated (no final byte in the chunk) consumes to the end.
-        assert_eq!(csi_end(b"\x1b[3", 0), 4);
     }
 
     #[test]
@@ -1383,7 +1722,7 @@ mod tests {
                 app.screen = screen;
                 // TestBackend is infallible, so `match e {}` discharges the Result.
                 let mut term = Terminal::new(TestBackend::new(w, h)).unwrap_or_else(|e| match e {});
-                term.draw(|f| ui(f, &mut app, &c, &[], &Text::default()))
+                term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default()))
                     .unwrap_or_else(|e| match e {});
             }
         }
@@ -1402,7 +1741,7 @@ mod tests {
         };
         let mut app = App::new(0);
         let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap_or_else(|e| match e {});
-        term.draw(|f| ui(f, &mut app, &c, &[], &Text::default()))
+        term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default()))
             .unwrap_or_else(|e| match e {});
         let screen = term.backend().to_string();
         assert!(
@@ -1436,7 +1775,7 @@ mod tests {
         )?;
         term.hide_cursor()?;
         term.backend_mut().writer_mut().extend_from_slice(CLEAR);
-        term.draw(|f| ui(f, &mut app, &c, &[], &Text::default()))?;
+        term.draw(|f| ui(f, &mut app, &c, &[], &super::RouteView::default()))?;
 
         // Note: ratatui's cell-diff skips space cells matching the empty
         // baseline, so a cursor move can split "Post 0" in the raw ANSI —

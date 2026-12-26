@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::action(path, Action, f)`: let visitors act from a route's terminal
+  screen. The action's key, shown in the footer, opens a one-line prompt;
+  Enter sends the typed text to `f`, which returns `Outcome::Done` (the
+  prompt closes and the screen reloads) or `Outcome::Rejected(message)`
+  (shown, keeping the text). `Action::new(key, label, prompt)`;
+  `.signed_in()` offers it only to visitors recognised by their SSH key.
+  Input is one line of at most 1000 characters with no control characters.
+- `sherwood::Action`, `sherwood::Outcome`.
+
+### Changed
+
+- SSH input is decoded into keys before screens see it, carrying split
+  UTF-8 characters and escape sequences across network reads (previously a
+  sequence split across reads was dropped).
+
 ## [0.10.0-alpha.8] - 2026-12-26
 
 SSH visitors can be recognised by their key (`Site::ssh_identity`).
