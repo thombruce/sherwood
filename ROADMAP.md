@@ -122,8 +122,14 @@ implementation of the hook) only if sites end up repeating the same code.
 - Sessions: `tower-sessions` + `tower-sessions-sqlx-store`.
 - Auth: `axum-login`; passwords with `password-auth` (argon2); `oauth2` for
   third-party sign-in if wanted.
-- Forms: axum's `Form` + `serde`, `validator` for field checks, CSRF protection
-  (`axum_csrf` or a same-site cookie token).
+- Forms: axum's `Form` + `serde`; field checks by hand until a site's forms
+  outgrow that (`validator` then).
+- CSRF: the browser's `Sec-Fetch-Site`/`Origin` headers plus a `SameSite=Lax`
+  session cookie, not a token (guestbook stages 2–3, see Findings).
+
+The guestbook built sessions, auth and forms on these crates through
+`Site::layer` with no engine change (stage 3). What remains engine work is
+below and in Findings.
 - **SSH keys as identity.** russh already authenticates by public key. Linking
   a key to an account lets one user be signed in on both frontends. This is
   Sherwood-specific and belongs in the engine.
@@ -139,6 +145,33 @@ Candidates:
 
 Either way, route nav entries (`Site::nav`) then get SSH nav keys: today
 `NavLink::target` is `None` for a route and the TUI skips it.
+
+### 6. Rate limiting
+
+An engine feature, not a site recipe: a site can't do it properly alone.
+`serve()` owns the HTTP server, so only the engine can record each
+connection's address, and only the engine can limit the SSH frontend. Needed
+before the guestbook (or any site with accounts) is deployed.
+
+1. **Client IP.** Serve with connection info and expose the client's address
+   to layers and handlers. Behind a proxy (Fly) the peer is the proxy, so the
+   real address comes from a header (`Fly-Client-IP`, `X-Forwarded-For`), but
+   only one the operator names: trusting such a header on a server that
+   isn't behind that proxy lets anyone forge their address. Default: trust
+   none. Request logs gain the client IP.
+2. **Default limits.** A generous per-IP limit across HTTP, there to stop
+   floods rather than to bother visitors, which a site can raise or turn off.
+   On SSH, a cap on connections per IP and on failed auth attempts (russh's
+   own settings), which matters more once SSH keys sign people in (stage 5).
+   Behind Fly, SSH sees Fly's proxy too; per-IP SSH limits need its PROXY
+   protocol, so check that first.
+3. **Stricter limits on chosen routes.** The engine can't know `/login` is
+   sensitive, so a site marks it (a few attempts a minute per IP): an option
+   on `Site::route` or a ready-made layer for one route. The guestbook's
+   `/login` is the first user.
+
+Likely `tower_governor` (on `governor`) for HTTP, once confirmed compatible
+with axum 0.8; `governor` directly plus russh's auth settings for SSH.
 
 ## Decisions
 
@@ -207,3 +240,38 @@ Each stage raises one engine question at a time.
 
 Stages 1–3 should need no engine change; if they do, steps 1 and 2 missed
 something. Stages 4–5 are where the engine grows.
+
+Stages 1–3 are done (local only, not deployed). They needed one engine change,
+`Site::nav` (alpha.4), and one Drizzle fix, `:user-invalid`/`aria-invalid`
+form errors (drizzle-css 0.1.8). The stylesheet fingerprint (alpha.5) came
+from verifying that fix.
+
+### Findings
+
+Open, from stages 1–3:
+
+1. **The page frame can't vary per request.** `page()` renders the same nav
+   for every visitor, so "Log in" or "Signed in as ada · Log out" can't sit
+   in it; the guestbook puts them on `/book`. Shapes to consider: `page()`
+   taking an optional per-request fragment, or a site-registered nav hook
+   given the request's extensions (where `axum-login` puts the user). Ties to
+   step 5, since the TUI frame will need the same.
+2. **Route state is repetitive.** The guestbook clones one pool into four
+   route closures, twice each for routes with GET and POST. Step 1 chose
+   closures over generic `Site<S>` state and said to revisit if this
+   happened; it has. Weigh `Site<S>` with axum `State<S>` (handlers take
+   `State(pool)`) against a small helper; decide with stage 4's routes in
+   view.
+3. **Cross-origin protection could be an engine default.** Every site with
+   forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
+   (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,
+   would make sites safe without thinking about it. Wait for a second site
+   with forms before moving it.
+4. **No login rate limiting.** Password guessing isn't throttled. Fine while
+   the guestbook is local; it can't be done well from the site alone (no
+   client IP, no SSH access), so it became step 6, required before deploying.
+
+Resolved: registered routes couldn't join the nav (`Site::nav`, alpha.4);
+Drizzle flagged untouched required fields and lost server-side errors
+(drizzle-css 0.1.8); the stylesheet could be served stale after a deploy
+(alpha.5).
