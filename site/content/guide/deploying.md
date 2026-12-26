@@ -14,7 +14,7 @@ Requests to `www.` are redirected to the apex domain.
 
 Logs go to stderr, filtered by `$RUST_LOG` (default `info`): startup, one line per HTTP request, and warnings. `RUST_LOG=info,tower_http=warn` drops the request lines. Install your own `tracing` subscriber before calling `serve` or `export` to replace the default.
 
-Behind a proxy that puts the client's address in a header, set `$TRUSTED_PROXY_HEADER` to that header (`Fly-Client-IP` on Fly.io) so request logs and `sherwood::ClientIp` see the real client rather than the proxy. Set it only if every request comes through that proxy: on a server reachable directly, anyone could forge the header. Unset, the connection's own address is used.
+Behind a proxy that puts the client's address in a header, set `$TRUSTED_PROXY_HEADER` to that header (`Fly-Client-IP` on Fly.io) so request logs and `sherwood::ClientIp` see the real client rather than the proxy. Set it only if every request comes through that proxy: on a server reachable directly, anyone could forge the header. Unset, the connection's own address is used. The header's last value is taken, which is right for exactly one proxy; prefer a single-value header like `Fly-Client-IP` over `X-Forwarded-For` (on Fly, its last entry is the app's own address).
 
 ## As static files
 

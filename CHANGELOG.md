@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sherwood::ClientIp`: the client's address, as an extractor for handlers
   and a request extension for layers. It's the connection's peer address,
   unless `$TRUSTED_PROXY_HEADER` names a header to take it from (e.g.
-  `Fly-Client-IP`; for `X-Forwarded-For`, the last entry). None is trusted
-  by default. The first part of rate limiting (ROADMAP.md step 6).
+  `Fly-Client-IP`). The header's last line and last entry are used, which is
+  what one proxy adds; behind several proxies, or for `X-Forwarded-For` on
+  Fly (which ends with the app's own address), name a single-value header
+  instead. IPv4-mapped IPv6 is folded to IPv4. None is trusted by default.
+  The first part of rate limiting (ROADMAP.md step 6).
 - Request log lines carry `client=<address>`.
 - `Error::Config`: `serve` refuses to start on an invalid
   `$TRUSTED_PROXY_HEADER`.

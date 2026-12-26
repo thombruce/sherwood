@@ -21,11 +21,13 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
-        parts
-            .extensions
-            .get::<Self>()
-            .copied()
-            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+        parts.extensions.get::<Self>().copied().ok_or_else(|| {
+            tracing::warn!(
+                "no client address: serve the router with \
+                 into_make_service_with_connect_info, or use Site::serve"
+            );
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
     }
 }
 
@@ -45,25 +47,33 @@ pub async fn resolve(
     next.run(req).await
 }
 
-// The trusted header's last comma-separated address, else the peer. Last,
-// because a proxy appends what it saw to `X-Forwarded-For` after anything the
-// client sent, so earlier entries can be forged; single-value headers like
-// `Fly-Client-IP` are unaffected. An absent or unparseable header falls back
-// to the peer (a request that reached the server without the proxy).
+// The trusted header's last address, else the peer. Last throughout, because
+// a proxy adds what it saw after anything the client sent: as the last line
+// when the header is repeated (some proxies add a line rather than replace the
+// client's), and as the last entry of a list like `X-Forwarded-For`. That
+// assumes exactly one proxy hop; with more, the last entry is the next proxy
+// in. (On Fly, use `Fly-Client-IP`: its `X-Forwarded-For` ends with the app's
+// own address.) An absent or unparseable header falls back to the peer.
+// IPv4-mapped IPv6 (`::ffff:1.2.3.4`) is folded to IPv4, so one client is one
+// address.
 fn client_ip(
     trusted: Option<&HeaderName>,
     headers: &HeaderMap,
     peer: Option<IpAddr>,
 ) -> Option<IpAddr> {
     trusted
-        .and_then(|name| headers.get(name))
+        .and_then(|name| headers.get_all(name).iter().next_back())
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.rsplit(',').next())
         .and_then(|last| last.trim().parse().ok())
         .or(peer)
+        .map(|ip: IpAddr| ip.to_canonical())
 }
 
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
 #[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::client_ip;
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
@@ -78,7 +88,8 @@ mod tests {
     }
 
     #[test]
-    fn client_ip_trusts_only_the_named_header_and_its_last_entry() {
+    fn client_ip_trusts_only_the_named_header_and_its_last_entry()
+    -> Result<(), std::net::AddrParseError> {
         let peer: IpAddr = [10, 0, 0, 1].into();
         let fly = HeaderName::from_static("fly-client-ip");
         let xff = HeaderName::from_static("x-forwarded-for");
@@ -106,7 +117,23 @@ mod tests {
         assert_eq!(client_ip(Some(&xff), &spoof, Some(peer)), Some(peer));
         let junk = headers("fly-client-ip", "not-an-ip");
         assert_eq!(client_ip(Some(&fly), &junk, Some(peer)), Some(peer));
+        // Repeated header lines: the last, which the proxy added.
+        let mut lines = headers("x-forwarded-for", "6.6.6.6");
+        lines.append("x-forwarded-for", HeaderValue::from_static("5.6.7.8"));
+        assert_eq!(
+            client_ip(Some(&xff), &lines, Some(peer)),
+            "5.6.7.8".parse().ok()
+        );
+        // IPv4-mapped IPv6 is the IPv4 client, from a header or the peer.
+        let mapped = headers("fly-client-ip", "::ffff:1.2.3.4");
+        assert_eq!(
+            client_ip(Some(&fly), &mapped, Some(peer)),
+            "1.2.3.4".parse().ok()
+        );
+        let mapped_peer: IpAddr = "::ffff:10.0.0.1".parse()?;
+        assert_eq!(client_ip(None, &mapped, Some(mapped_peer)), Some(peer));
         // No connection info and no usable header: unknown.
         assert_eq!(client_ip(None, &spoof, None), None);
+        Ok(())
     }
 }
