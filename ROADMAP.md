@@ -146,6 +146,33 @@ Candidates:
 Either way, route nav entries (`Site::nav`) then get SSH nav keys: today
 `NavLink::target` is `None` for a route and the TUI skips it.
 
+### 6. Rate limiting
+
+An engine feature, not a site recipe: a site can't do it properly alone.
+`serve()` owns the HTTP server, so only the engine can record each
+connection's address, and only the engine can limit the SSH frontend. Needed
+before the guestbook (or any site with accounts) is deployed.
+
+1. **Client IP.** Serve with connection info and expose the client's address
+   to layers and handlers. Behind a proxy (Fly) the peer is the proxy, so the
+   real address comes from a header (`Fly-Client-IP`, `X-Forwarded-For`), but
+   only one the operator names: trusting such a header on a server that
+   isn't behind that proxy lets anyone forge their address. Default: trust
+   none. Request logs gain the client IP.
+2. **Default limits.** A generous per-IP limit across HTTP, there to stop
+   floods rather than to bother visitors, which a site can raise or turn off.
+   On SSH, a cap on connections per IP and on failed auth attempts (russh's
+   own settings), which matters more once SSH keys sign people in (stage 5).
+   Behind Fly, SSH sees Fly's proxy too; per-IP SSH limits need its PROXY
+   protocol, so check that first.
+3. **Stricter limits on chosen routes.** The engine can't know `/login` is
+   sensitive, so a site marks it (a few attempts a minute per IP): an option
+   on `Site::route` or a ready-made layer for one route. The guestbook's
+   `/login` is the first user.
+
+Likely `tower_governor` (on `governor`) for HTTP, once confirmed compatible
+with axum 0.8; `governor` directly plus russh's auth settings for SSH.
+
 ## Decisions
 
 | Decision | Choice | Rejected | Why |
@@ -241,9 +268,8 @@ Open, from stages 1–3:
    would make sites safe without thinking about it. Wait for a second site
    with forms before moving it.
 4. **No login rate limiting.** Password guessing isn't throttled. Fine while
-   the guestbook is local; add `tower_governor` (or similar) before deploying
-   it. Not an engine change unless every site with accounts ends up adding
-   the same layer.
+   the guestbook is local; it can't be done well from the site alone (no
+   client IP, no SSH access), so it became step 6, required before deploying.
 
 Resolved: registered routes couldn't join the nav (`Site::nav`, alpha.4);
 Drizzle flagged untouched required fields and lost server-side errors
