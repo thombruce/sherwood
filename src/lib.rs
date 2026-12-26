@@ -140,6 +140,9 @@ pub struct Site {
     content: &'static Dir<'static>,
     routes: Vec<(&'static str, routes::Factory)>,
     nav: Vec<(&'static str, &'static str, i32)>,
+    // Per-route limits from `rate_limit`; None for a quota of 0 (refused at
+    // load).
+    route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -154,6 +157,7 @@ impl Site {
             content,
             routes: Vec::new(),
             nav: Vec::new(),
+            route_limits: Vec::new(),
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
@@ -180,6 +184,19 @@ impl Site {
     #[must_use]
     pub fn nav(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
         self.nav.push((path, label, order));
+        self
+    }
+
+    // Limit a registered route's form posts (and other unsafe methods) to
+    // `per_minute` a minute per client, sustained, after a burst of as many:
+    // tighter than the site-wide `$RATE_LIMIT`, for routes like a login form.
+    // Reads stay under the site-wide limit. Applies with `$RATE_LIMIT` off
+    // too, to public addresses only. `path` must be registered with `route`
+    // and `per_minute` at least 1, or `load` fails.
+    #[must_use]
+    pub fn rate_limit(mut self, path: &'static str, per_minute: u32) -> Self {
+        let limiter = NonZeroU32::new(per_minute).map(rate_limit::limiter);
+        self.route_limits.push((path, limiter));
         self
     }
 
@@ -221,10 +238,28 @@ impl Site {
     /// Malformed content: bad frontmatter or names, route clashes, unknown
     /// layout names.
     pub fn load(&self) -> Result<Arc<Content>, Error> {
+        self.check_route_limits().map_err(Error::Content)?;
         let registry = routes::registry(&self.routes, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
         Ok(Arc::new(content))
+    }
+
+    // Each `rate_limit` names a registered route, once, with a nonzero quota.
+    fn check_route_limits(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for (path, limiter) in &self.route_limits {
+            if !self.routes.iter().any(|(route, _)| route == path) {
+                return Err(format!("rate limit: {path} is not a registered route"));
+            }
+            if !seen.insert(*path) {
+                return Err(format!("route {path} is given more than one rate limit"));
+            }
+            if limiter.is_none() {
+                return Err(format!("rate limit for {path}: use at least 1 a minute"));
+            }
+        }
+        Ok(())
     }
 
     // The HTTP router for loaded content.
@@ -233,6 +268,7 @@ impl Site {
             content,
             &self.routes,
             &self.layers,
+            &self.route_limits,
             self.trusted_proxy_header.clone(),
             self.rate_limiter.clone(),
         )
@@ -255,6 +291,9 @@ impl Site {
             self.rate_limiter = Some(limiter);
         }
         let content = self.load()?;
+        for limiter in self.route_limits.iter().filter_map(|(_, l)| l.clone()) {
+            tokio::spawn(rate_limit::sweep(limiter));
+        }
         let app = self.router(&content);
 
         let http_addr = SocketAddr::from(([0, 0, 0, 0], config.http_port));
@@ -457,6 +496,32 @@ mod tests {
         assert!(matches!(fly, Ok(Some(name)) if name == "fly-client-ip"));
         let bad = parse_trusted_proxy_header(Some("Fly Client IP".into()));
         assert!(matches!(bad, Err(Error::Config(msg)) if msg.contains("isn't a header name")));
+    }
+
+    #[test]
+    fn route_rate_limits_need_a_registered_route_once_and_a_quota() {
+        let site = || {
+            Site::new(&FIXTURES)
+                .route("/count", |_| axum::routing::get(|| async { "" }))
+                .layout(SHOUT)
+        };
+        let err = |site: Site| match site.load() {
+            Err(Error::Content(msg)) => msg,
+            other => format!("not a content error: {:?}", other.err()),
+        };
+        assert!(site().rate_limit("/count", 5).load().is_ok());
+        assert_eq!(
+            err(site().rate_limit("/nope", 5)),
+            "rate limit: /nope is not a registered route"
+        );
+        assert_eq!(
+            err(site().rate_limit("/count", 5).rate_limit("/count", 9)),
+            "route /count is given more than one rate limit"
+        );
+        assert_eq!(
+            err(site().rate_limit("/count", 0)),
+            "rate limit for /count: use at least 1 a minute"
+        );
     }
 
     #[test]

@@ -172,10 +172,14 @@ before the guestbook (or any site with accounts) is deployed.
    per-IP limits need Fly's PROXY protocol (`handlers = ["proxy_proto"]`),
    parsed before the SSH handshake, so the accept loop moves from russh's
    `run_on_socket` to per-connection `run_stream`.
-4. **Stricter limits on chosen routes.** The engine can't know `/login` is
-   sensitive, so a site marks it (a few attempts a minute per IP): an option
-   on `Site::route` or a ready-made layer for one route. The guestbook's
-   `/login` is the first user.
+4. **Stricter limits on chosen routes** ✅. `Site::rate_limit(path,
+   per_minute)`, beside `Site::nav`: the engine can't know `/login` is
+   sensitive, so the site marks it. It limits the route's unsafe methods
+   (attempts), not reads, with the same keying, public-only rule and 429 as
+   the site-wide limit, independent of `$RATE_LIMIT`. Takes a plain `u32` so
+   sites don't need `NonZeroU32::new(..).unwrap()` (denied by their lints);
+   0, an unregistered path or a duplicate fails `load`. The guestbook's
+   `/login` and `/signup` are the first users.
 
 ## Decisions
 

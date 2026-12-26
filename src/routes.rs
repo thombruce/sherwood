@@ -59,13 +59,15 @@ pub fn registry(
 // Site layers wrap every route and the fallback; `www_redirect` sits outside
 // them so a redirect skips them, request logging outside that so every
 // response (redirects included) is logged at info, and client-IP resolution
-// outermost, so the log and every layer can read `ClientIp`. The rate limit
-// sits just inside the log, so refused requests are logged too, and before
-// any redirect or site layer does work for them.
+// outermost, so the log and every layer can read `ClientIp`. The site-wide
+// rate limit sits just inside the log, so refused requests are logged too, and
+// before any redirect or site layer does work for them. A route given its own
+// limit (`Site::rate_limit`) carries it on its `MethodRouter`, innermost.
 pub fn app(
     content: &Arc<Content>,
     registered: &[(&'static str, Factory)],
     layers: &[Wrap],
+    route_limits: &[(&'static str, Option<Limiter>)],
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<Limiter>,
 ) -> Router {
@@ -81,7 +83,16 @@ pub fn app(
 
     router = router.route(STYLESHEET, get(assets::stylesheet));
     for (path, route) in registered {
-        router = router.route(path, route(Arc::clone(content)));
+        let mut method_router = route(Arc::clone(content));
+        let limiter = route_limits
+            .iter()
+            .find(|(limited, _)| limited == path)
+            .and_then(|(_, limiter)| limiter.clone());
+        if let Some(limiter) = limiter {
+            method_router =
+                method_router.layer(from_fn_with_state(limiter, rate_limit::limit_unsafe));
+        }
+        router = router.route(path, method_router);
     }
 
     let not_found = view::not_found(content);
@@ -469,6 +480,56 @@ mod tests {
         for _ in 0..5 {
             let res = app.clone().oneshot(from("10.0.0.5")?).await?;
             assert_eq!(res.status(), StatusCode::OK);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_route_limit_applies_to_its_posts_not_its_reads() -> TestResult {
+        use axum::extract::connect_info::MockConnectInfo;
+        use std::net::SocketAddr;
+
+        // No site-wide limit; a public client (TEST-NET-3).
+        let site = test_site()
+            .route("/form", |_| {
+                get(|| async { "form" }).post(|| async { "posted" })
+            })
+            .route("/other", |_| axum::routing::post(|| async { "other" }))
+            .rate_limit("/form", 2);
+        let app = site
+            .router(&site.load()?)
+            .layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 7], 4000))));
+        let post = || {
+            Request::builder()
+                .method("POST")
+                .uri("/form")
+                .body(Body::empty())
+        };
+
+        for _ in 0..2 {
+            let res = app.clone().oneshot(post()?).await?;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let over = app.clone().oneshot(post()?).await?;
+        assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(over.headers().contains_key("retry-after"));
+
+        // Reading the form isn't limited by it, nor is another route.
+        for uri in ["/form", "/form", "/form", "/about"] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        }
+        // Nor are another registered route's posts: the limit is per route.
+        for _ in 0..3 {
+            let other = Request::builder()
+                .method("POST")
+                .uri("/other")
+                .body(Body::empty())?;
+            let res = app.clone().oneshot(other).await?;
+            assert_eq!(res.status(), StatusCode::OK, "/other");
         }
         Ok(())
     }

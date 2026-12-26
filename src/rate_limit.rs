@@ -23,16 +23,35 @@ pub fn limiter(per_minute: NonZeroU32) -> Limiter {
     )))
 }
 
-// Layer: refuse a client over its limit with 429 and `Retry-After`. Only
-// clients with public addresses are limited. A private, loopback or shared
-// (CGNAT) address is a proxy or load balancer in front of the server, or local
-// development: without `$TRUSTED_PROXY_HEADER` every visitor would arrive from
-// it and share one bucket, so it's passed, with a warning (once). A request
-// with no `ClientIp` (no connection info: tests) isn't limited either.
+// Layer: the site-wide limit (`$RATE_LIMIT`), on every request.
 pub async fn limit(State(limiter): State<Limiter>, req: Request, next: Next) -> Response {
-    let Some(&ClientIp(ip)) = req.extensions().get::<ClientIp>() else {
+    match refusal(&limiter, &req) {
+        Some(refused) => refused,
+        None => next.run(req).await,
+    }
+}
+
+// Layer: a route's own limit (`Site::rate_limit`), on its form posts and other
+// unsafe methods only; reading the page stays under the site-wide limit.
+pub async fn limit_unsafe(State(limiter): State<Limiter>, req: Request, next: Next) -> Response {
+    if req.method().is_safe() {
         return next.run(req).await;
-    };
+    }
+    match refusal(&limiter, &req) {
+        Some(refused) => refused,
+        None => next.run(req).await,
+    }
+}
+
+// 429 with `Retry-After` if the request's client is over `limiter`, else None.
+// Only clients with public addresses are limited. A private, loopback or
+// shared (CGNAT) address is a proxy or load balancer in front of the server,
+// or local development: without `$TRUSTED_PROXY_HEADER` every visitor would
+// arrive from it and share one bucket, so it's passed, with a warning (once).
+// A request with no `ClientIp` (no connection info: tests) isn't limited
+// either.
+fn refusal(limiter: &Limiter, req: &Request) -> Option<Response> {
+    let &ClientIp(ip) = req.extensions().get::<ClientIp>()?;
     if !is_public(ip) {
         static WARNED: Once = Once::new();
         WARNED.call_once(|| {
@@ -42,26 +61,24 @@ pub async fn limit(State(limiter): State<Limiter>, req: Request, next: Next) -> 
                  carries the client's address"
             );
         });
-        return next.run(req).await;
+        return None;
     }
-    match limiter.check_key(&key(ip)) {
-        Ok(()) => next.run(req).await,
-        Err(not_until) => {
-            // Whole seconds, rounded up (and at least 1), so a client that
-            // waits that long is let in.
-            let wait = not_until.wait_time_from(limiter.clock().now());
-            let secs = wait
-                .as_secs()
-                .saturating_add(u64::from(wait.subsec_nanos() > 0))
-                .max(1);
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, secs.to_string())],
-                "Too many requests.",
-            )
-                .into_response()
-        }
-    }
+    let not_until = limiter.check_key(&key(ip)).err()?;
+    // Whole seconds, rounded up (and at least 1), so a client that waits that
+    // long is let in.
+    let wait = not_until.wait_time_from(limiter.clock().now());
+    let secs = wait
+        .as_secs()
+        .saturating_add(u64::from(wait.subsec_nanos() > 0))
+        .max(1);
+    Some(
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, secs.to_string())],
+            "Too many requests.",
+        )
+            .into_response(),
+    )
 }
 
 // Forget clients whose buckets have refilled, every minute, so memory tracks
