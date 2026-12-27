@@ -361,10 +361,14 @@ Two ways to use htmx, used together:
    redirect. A boosted request also sends `HX-Request`, so "fragment"
    means `HX-Request` without `HX-Boosted` (or a history restore);
    checking the raw header would swap a lone list item in for the whole
-   page. Also `target` (`HX-Target`). The engine's 404 and 429 answer a
-   fragment request with `HX-Retarget: body` and `HX-Reswap: innerHTML`,
-   so they show as the page (browser-checked: one nav, one main, the
-   title updated; the URL stays, as for any fragment request).
+   page. Also `target` (`HX-Target`). The engine's 404 answers a
+   fragment request with `HX-Retarget: body` and `HX-Reswap: innerHTML
+   show:window:top`, so it shows as the page (browser-checked: one nav,
+   one main, the title updated; the URL stays, as for any fragment
+   request, and must: pushing a POST's URL would make Back GET it). Its
+   429 is a line of text, so it only gets `HX-Reswap: innerHTML`: the
+   message replaces the target's contents and the page stays. Both send
+   `HX-Reselect: unset` (an inherited `hx-select` would empty them).
 4. **Cross-origin protection by default** (finding 3), opt-out for APIs.
    Its trigger, a second site with forms, has arrived, and every enhanced
    post needs it.

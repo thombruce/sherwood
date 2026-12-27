@@ -30,9 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Htmx`: an extractor over htmx's request headers. `fragment()` is true
   when htmx asked for part of a page (`HX-Request`, not boosted or a
   history restore), so a handler answers with what changed rather than a
-  redirect; `target` is `HX-Target`. The engine's 404 and 429 answer a
-  fragment request with `HX-Retarget: body` and `HX-Reswap: innerHTML`,
-  so they show as the whole page, not inside the target.
+  redirect; `target` is `HX-Target`. The engine's 404 answers a fragment
+  request with `HX-Retarget: body` and `HX-Reswap: innerHTML
+  show:window:top`, so it shows as the whole page (focused and scrolled to
+  the top) rather than inside the target; its 429 with `HX-Reswap:
+  innerHTML`, so the message replaces the target's contents and the
+  element survives. Both send `HX-Reselect: unset`, so an inherited
+  `hx-select` can't filter them to nothing.
 
 ### Changed
 

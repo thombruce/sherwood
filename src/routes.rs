@@ -530,6 +530,7 @@ mod tests {
             (
                 res.headers().get("hx-retarget").cloned(),
                 res.headers().get("hx-reswap").cloned(),
+                res.headers().get("hx-reselect").cloned(),
             )
         };
         let res = app.clone().oneshot(request("/nope", &fragment)?).await?;
@@ -538,13 +539,14 @@ mod tests {
             retarget(&res),
             (
                 Some(HeaderValue::from_static("body")),
-                Some(HeaderValue::from_static("innerHTML"))
+                Some(HeaderValue::from_static("innerHTML show:window:top")),
+                Some(HeaderValue::from_static("unset"))
             )
         );
         for headers in [&boosted[..], &[]] {
             let res = app.clone().oneshot(request("/nope", headers)?).await?;
             assert_eq!(res.status(), StatusCode::NOT_FOUND);
-            assert_eq!(retarget(&res), (None, None));
+            assert_eq!(retarget(&res), (None, None, None));
         }
         Ok(())
     }
@@ -825,7 +827,7 @@ mod tests {
         assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(over.headers().contains_key("retry-after"));
         assert!(!over.headers().contains_key("hx-retarget"));
-        // An htmx fragment request's 429 is shown as the whole page.
+        // An htmx fragment request's 429 replaces its target's contents.
         let fragment = Request::builder()
             .method("POST")
             .uri("/form")
@@ -833,12 +835,10 @@ mod tests {
             .body(Body::empty())?;
         let over = app.clone().oneshot(fragment).await?;
         assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(
-            over.headers()
-                .get("hx-retarget")
-                .and_then(|v| v.to_str().ok()),
-            Some("body")
-        );
+        let header = |name: &str| over.headers().get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header("hx-retarget"), None);
+        assert_eq!(header("hx-reswap"), Some("innerHTML"));
+        assert_eq!(header("hx-reselect"), Some("unset"));
 
         // Reading the form isn't limited by it, nor is another route.
         for uri in ["/form", "/form", "/form", "/about"] {

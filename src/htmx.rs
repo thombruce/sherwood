@@ -66,19 +66,26 @@ pub async fn vary(mut res: Response) -> Response {
 ///
 /// ```ignore
 /// async fn toggle(hx: Htmx, …) -> Response {
-///     let item = todo::toggle(&db, id).await?;
-///     if hx.fragment() {
-///         Html(item_html(&item).into_string()).into_response()
-///     } else {
-///         Redirect::to("/").into_response()
+///     match (todo::toggle(&db, id).await, hx.fragment()) {
+///         (Ok(item), true) => Html(item_html(&item).into_string()).into_response(),
+///         (Ok(_), false) => Redirect::to("/").into_response(),
+///         (Err(_), true) => {
+///             (StatusCode::INTERNAL_SERVER_ERROR, Html(error_html().into_string())).into_response()
+///         }
+///         (Err(_), false) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
 ///     }
 /// }
 /// ```
 ///
 /// A fragment answer that fails should be a fragment too (an error message
 /// for the target), or set `HX-Retarget: body` and `HX-Reswap: innerHTML`
-/// to show a whole page instead: htmx swaps error responses into the
-/// request's target like any other. The engine's own 404 and 429 do that.
+/// to show a whole page instead: with [`Site::htmx`](crate::Site::htmx),
+/// htmx swaps error responses into the request's target like any other.
+/// The engine's own 404 shows as the whole page; its 429 replaces the
+/// target's contents.
+///
+/// The extractor works whoever loads htmx, but the `Vary` header and the
+/// error swapping come with [`Site::htmx`](crate::Site::htmx).
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct Htmx {
@@ -89,12 +96,15 @@ pub struct Htmx {
     /// `HX-History-Restore-Request`: htmx restoring history, which gets the
     /// whole page.
     pub history_restore: bool,
-    /// `HX-Target`: the id of the element the response will be swapped
-    /// into, if it has one.
+    /// `HX-Target`: the `id` (else `data-id`) of the element the response
+    /// will be swapped into, if it has one. htmx percent-encodes a value
+    /// that isn't Latin-1 (and sends `HX-Target-URI-AutoEncoded`).
     pub target: Option<String>,
 }
 
 impl Htmx {
+    /// Read the headers directly: for middleware, or anywhere without an
+    /// extractor.
     #[must_use]
     pub fn from_headers(headers: &HeaderMap) -> Self {
         let flag = |name: &str| headers.get(name).is_some_and(|v| v == "true");
@@ -125,19 +135,43 @@ impl<S: Send + Sync> FromRequestParts<S> for Htmx {
     }
 }
 
-// An engine page (the 404, a 429) answering a fragment request: show it as
-// the whole page, not inside the request's target, where htmx would put a
-// full page's nav and main.
-pub fn whole_page(headers: &HeaderMap, mut res: Response) -> Response {
+// An engine page (the 404) answering a fragment request: show it as the
+// whole page, scrolled to the top, not inside the request's target, where
+// htmx would put a full page's nav and main.
+pub fn whole_page(headers: &HeaderMap, res: Response) -> Response {
+    swap(headers, res, Some("body"), "innerHTML show:window:top")
+}
+
+// An engine message (the 429's line of text) answering a fragment request:
+// into the target, replacing its contents, so the element survives (an
+// `outerHTML` or `delete` swap would remove it) and the page stays.
+pub fn in_target(headers: &HeaderMap, res: Response) -> Response {
+    swap(headers, res, None, "innerHTML")
+}
+
+// Override how a fragment request's response is swapped. `HX-Reselect:
+// unset` too: an inherited `hx-select` would filter it down to nothing.
+fn swap(
+    headers: &HeaderMap,
+    mut res: Response,
+    target: Option<&'static str>,
+    style: &'static str,
+) -> Response {
     if Htmx::from_headers(headers).fragment() {
         let headers = res.headers_mut();
-        headers.insert(
-            HeaderName::from_static("hx-retarget"),
-            HeaderValue::from_static("body"),
-        );
+        if let Some(target) = target {
+            headers.insert(
+                HeaderName::from_static("hx-retarget"),
+                HeaderValue::from_static(target),
+            );
+        }
         headers.insert(
             HeaderName::from_static("hx-reswap"),
-            HeaderValue::from_static("innerHTML"),
+            HeaderValue::from_static(style),
+        );
+        headers.insert(
+            HeaderName::from_static("hx-reselect"),
+            HeaderValue::from_static("unset"),
         );
     }
     res

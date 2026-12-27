@@ -163,18 +163,20 @@ Boost swaps whole pages. Where an action changes only part of one (ticking off a
 
 ```rust
 async fn toggle(hx: Htmx, State(db): State<Db>, Path(id): Path<i64>) -> Response {
-    let Ok(item) = todo::toggle(&db, id).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    if hx.fragment() {
-        Html(item_html(&item).into_string()).into_response()
-    } else {
-        Redirect::to("/").into_response()
+    match (todo::toggle(&db, id).await, hx.fragment()) {
+        (Ok(item), true) => Html(item_html(&item).into_string()).into_response(),
+        (Ok(_), false) => Redirect::to("/").into_response(),
+        // A failure answers htmx with a fragment too, or the item would be
+        // replaced by an empty response.
+        (Err(_), true) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, Html(error_html().into_string())).into_response()
+        }
+        (Err(_), false) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 ```
 
-The same form keeps `method` and `action`, so without JavaScript it posts and redirects as before. Answer a failure with a fragment too (an error message for the target): htmx swaps it into the target like any other response. The engine's own 404 and 429 tell htmx to show them as the whole page instead.
+The same form keeps `method` and `action`, so without JavaScript it posts and redirects as before. Answer a failure with a fragment too (an error message for the target): htmx swaps it into the target like any other response. The engine's own 404 shows as the whole page instead, and its 429 replaces the target's contents with its message. axum's own rejections in your handlers (a `Form` or `Path` that doesn't parse: a plain-text 400 or 422) and the empty 405 for a wrong method aren't adjusted, so they land in the target as they are.
 
 ### Differences from page loads
 

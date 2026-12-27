@@ -77,7 +77,7 @@ fn refusal(limiter: &Limiter, req: &Request) -> Option<Response> {
         "Too many requests.",
     )
         .into_response();
-    Some(crate::htmx::whole_page(req.headers(), refused))
+    Some(crate::htmx::in_target(req.headers(), refused))
 }
 
 // Forget clients whose buckets have refilled, every minute, so memory tracks
