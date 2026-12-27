@@ -89,8 +89,8 @@ struct Limits {
     // which behind a proxy means the PROXY protocol (ROADMAP step 6 part 3).
     connections: usize,
     // How long a connection may take to sign in (anonymous counts) before
-    // it's dropped. Signed-in sessions then idle out after russh's
-    // `inactivity_timeout`.
+    // its socket is shut down. Signed-in sessions then close after russh's
+    // `inactivity_timeout` with no traffic at all.
     sign_in: Duration,
 }
 
@@ -1572,7 +1572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_connection_that_doesnt_sign_in_is_dropped_at_the_deadline() -> TestResult {
+    async fn a_connection_that_doesnt_sign_in_is_shut_down_at_the_deadline() -> TestResult {
         use russh::client;
         let limits = super::Limits {
             connections: 64,
