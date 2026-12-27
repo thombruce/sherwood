@@ -349,7 +349,7 @@ enum Open {
 
 /// A scrollable page of text, for an SSH layout: drawn wrapped into its area,
 /// its scroll kept within the text. The default layout's page body is one.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct PageView {
     scroll: u16,
     // The area and wrapped text it was last drawn with, so scrolling between
@@ -359,6 +359,7 @@ pub struct PageView {
 }
 
 impl PageView {
+    /// A view at the top of its page.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -390,10 +391,12 @@ impl PageView {
         true
     }
 
+    /// Down `lines`, stopping where the text's end meets the area's.
     pub fn scroll_down(&mut self, lines: u16) {
         self.scroll = self.scroll.saturating_add(lines).min(self.max_scroll());
     }
 
+    /// Up `lines`, stopping at the top.
     pub const fn scroll_up(&mut self, lines: u16) {
         self.scroll = self.scroll.saturating_sub(lines);
     }
@@ -614,6 +617,11 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // A site's layout is made when the shell opens; keys before then
+        // mustn't drive the default UI (or load its screens) instead.
+        if self.layout_fn.is_some() && self.layout.is_none() {
+            return Ok(());
+        }
         let mut dirty = false;
         for key in self.decoder.decode(data) {
             // Ctrl-C and Ctrl-D always quit; a site's layout decides the
@@ -715,8 +723,9 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                 prompt.submitted = true;
                 false
             }
-            // Its line is drawn with a trailing `_`, not a cursor.
-            Key::Left | Key::Right => false,
+            // Its line is drawn with a trailing `_`, not a cursor, so the
+            // cursor stays at the end.
+            Key::Left | Key::Right | Key::Home | Key::End => false,
             other => prompt.line.edit(other),
         }
     }
@@ -1829,6 +1838,64 @@ mod tests {
             drawn.is_some_and(|d| d.contains("\x1b[?25h")),
             "the layout's cursor is shown: {out:?}"
         );
+        Ok(())
+    }
+
+    struct Idle;
+
+    impl super::SshLayout for Idle {
+        fn draw(&mut self, _: &mut ratatui::Frame) {}
+
+        fn key(&mut self, _: crate::input::Key) -> super::Step {
+            super::Step::Stay
+        }
+    }
+
+    // A key sent before the shell opens (so before the site's layout exists)
+    // mustn't drive the default UI: here, Book's nav key would load its
+    // screen.
+    #[tokio::test]
+    async fn keys_before_the_shell_dont_reach_the_default_ui() -> TestResult {
+        use russh::client;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        type Loads = Arc<AtomicUsize>;
+        let loads: Loads = Arc::default();
+        let mut site_content = content();
+        site_content.nav.push(NavLink {
+            label: "Book".to_owned(),
+            path: "/book".to_owned(),
+            target: None,
+        });
+        let extras = super::Extras {
+            state: Arc::clone(&loads),
+            screens: Arc::new(vec![(
+                "/book",
+                screen::boxed(|ctx: screen::ScreenContext<Loads>| async move {
+                    ctx.state.fetch_add(1, Ordering::Relaxed);
+                    Ok::<_, String>(Text::from("book"))
+                }),
+            )]),
+            actions: Arc::new(Vec::new()),
+            identity: None,
+            layout: Some(Arc::new(|_: screen::ScreenContext<Loads>| {
+                let idle: Box<dyn super::SshLayout> = Box::new(Idle);
+                idle
+            })),
+        };
+        let addr = serve_with(site_content, extras).await?;
+        let mut session =
+            client::connect(Arc::new(client::Config::default()), addr, Client).await?;
+        assert!(session.authenticate_none("visitor").await?.success());
+        let channel = session.channel_open_session().await?;
+        channel
+            .request_pty(false, "xterm", 80, 24, 0, 0, &[])
+            .await?;
+        // Book's key is `o` (h, a, b are taken).
+        channel.data_bytes(b"o".to_vec()).await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        channel.request_shell(false).await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(loads.load(Ordering::Relaxed), 0);
         Ok(())
     }
 

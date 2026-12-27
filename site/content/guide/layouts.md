@@ -78,8 +78,8 @@ Site::new(&CONTENT).ssh_layout(|ctx: ScreenContext| Shell {
 
 The building blocks, in `sherwood::tui`:
 
-- **`Key`**: a decoded key. More may be added, so `match` with a wildcard arm.
-- **`LineInput`**: a one-line editor (typing, Backspace, Left/Right, Ctrl-U clears) that refuses control characters. `before_cursor()` places the terminal cursor; `take()` empties it after Enter.
+- **`Key`**: a decoded key, including Tab (for completion, say), Home, End and Delete. Ctrl-C and Ctrl-D never arrive: they always quit. More keys may be added, so `match` with a wildcard arm.
+- **`LineInput`**: a one-line editor (typing, Backspace, Delete, Left/Right, Home/End, Ctrl-U clears) that refuses control characters. `before_cursor()` places the terminal cursor; `take()` empties it after Enter.
 - **`PageView`**: a page of text drawn wrapped into an area, with its scroll kept within the text. `key()` handles Up/Down (a line) and PageUp/PageDown (a screen).
 - **`Content::terminal_text(path)`**: a page's terminal rendering: a doc through its layout, a listing as its intro and every entry.
 
