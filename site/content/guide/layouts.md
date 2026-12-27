@@ -24,6 +24,20 @@ Site::new(&CONTENT).layout(SHOUT)
 
 Build layouts from the `sherwood::layouts` helpers and `sherwood::markdown`, and use the re-exported `sherwood::ratatui` so versions match. [thombruce.com's `src/layouts/`](https://github.com/thombruce/thombruce.com/tree/main/src/layouts) has real examples.
 
+## Assets
+
+A site's own files (scripts, a stylesheet, images, fonts) go in a directory beside `content/`, embedded like it, and are served under `/assets/`:
+
+```rust
+static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
+
+Site::new(&CONTENT)
+    .assets(&ASSETS)
+    .stylesheet("app.css") // linked on every page, after Drizzle's
+```
+
+Link a file with `content.asset_href("js/app.js")`, from a route's `SiteContent` or a listing layout's `&Content`. The URL carries a fingerprint of the file (`/assets/js/app.js?v=…`), so it's cached for good and changes when the file does. A path that isn't an asset gets no fingerprint, and 404s. There's no bundler: write plain ES modules (`script type="module"`, deferred wherever it sits) and vendor any library as a file. Content and registered routes can't also live under `/assets/`; `load` fails if they do, as it does for a stylesheet that isn't an asset.
+
 ## SSH layouts
 
 The layouts above fill the body of each page; over SSH the engine draws everything around it (the reading column, the footer, the nav keys). A site that wants a different terminal UI altogether replaces that with `Site::ssh_layout`: it draws the whole screen and gets every key, while the engine keeps SSH, sign-in, sizing and output. Ctrl-C and Ctrl-D always quit.

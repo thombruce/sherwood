@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::assets(&DIR)`: serve a site's own embedded files (JS, CSS,
+  images, fonts) under `/assets/`, fingerprinted like `/style.css`:
+  `immutable` at the current fingerprint, `no-cache` otherwise, `nosniff`
+  always. `Content::asset_href(path)` gives a file's fingerprinted URL.
+  Content or a registered route under `/assets/` fails `load`. `Site::export` writes the files.
+- `Site::stylesheet(path)`: link one of the site's assets as a stylesheet on
+  every page, after Drizzle's. A path that isn't an asset fails `load`.
+
+### Changed
+
+- The Drizzle stylesheet's fingerprint changes once (it's now hashed as
+  bytes, shared with site assets), so visitors download it once more.
+
 ## [0.10.2] - 2026-12-27
 
 ### Added

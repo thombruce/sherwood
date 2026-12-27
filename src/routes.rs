@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Router,
-    extract::{FromRequestParts, Request},
+    extract::{FromRequestParts, Path, RawQuery, Request},
     http::{StatusCode, request::Parts},
     middleware::{Next, from_fn},
     response::{Html, IntoResponse, Redirect, Response},
@@ -97,6 +97,7 @@ impl<S: Send + Sync> FromRequestParts<S> for SiteContent {
 pub type Wrap = Box<dyn Fn(Router) -> Router + Send + Sync>;
 
 const STYLESHEET: &str = "/style.css";
+const ASSETS: &str = "/assets/{*path}";
 
 // Everything content is loaded against: paths owned by registered routes
 // (which win — content at one of them is skipped with a warning) and the
@@ -149,6 +150,13 @@ pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Conte
     }
 
     router = router.route(STYLESHEET, get(assets::stylesheet));
+    if site.assets.is_some() {
+        let content = Arc::clone(content);
+        let serve = move |Path(path): Path<String>, RawQuery(query): RawQuery| {
+            std::future::ready(content.assets.serve(&path, query.as_deref()))
+        };
+        router = router.route(ASSETS, get(serve));
+    }
     for (path, route) in &site.routes {
         let mut method_router = route.clone();
         let limiter = site
@@ -344,6 +352,74 @@ mod tests {
             assert_eq!(res.status(), StatusCode::OK, "{uri}");
             assert_eq!(cache_control(&res).as_deref(), Some("no-cache"), "{uri}");
         }
+        Ok(())
+    }
+
+    static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures-assets");
+
+    #[tokio::test]
+    async fn site_assets_are_served_fingerprinted() -> TestResult {
+        let site = test_site().assets(&ASSETS).stylesheet("app.css");
+        let content = site.load()?;
+        let app = site.router(&content);
+
+        // The site stylesheet comes after Drizzle's, so it can override it.
+        let req = Request::builder().uri("/about").body(Body::empty())?;
+        let body = body_string(app.clone().oneshot(req).await?).await?;
+        let css = content.asset_href("app.css");
+        assert!(css.starts_with("/assets/app.css?v="), "{css}");
+        let drizzle = body.find("/style.css?v=").ok_or("no Drizzle link")?;
+        let own = body
+            .find(&format!(r#"href="{css}""#))
+            .ok_or("no site link")?;
+        assert!(drizzle < own, "{body}");
+
+        let js = content.asset_href("/js/app.js");
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(&js).body(Body::empty())?)
+            .await?;
+        let header = |res: &Response, name: &str| {
+            res.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            header(&res, "content-type").as_deref(),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            header(&res, "cache-control").as_deref(),
+            Some("public, max-age=31536000, immutable")
+        );
+        assert_eq!(
+            header(&res, "x-content-type-options").as_deref(),
+            Some("nosniff")
+        );
+        assert_eq!(body_string(res).await?, "console.log(\"hi\");\n");
+
+        // A bare or stale URL still serves, but revalidates; a missing file 404s.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/app.css?v=stale")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(header(&res, "cache-control").as_deref(), Some("no-cache"));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/nope.js")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(content.asset_href("nope.js"), "/assets/nope.js");
         Ok(())
     }
 

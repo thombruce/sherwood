@@ -32,6 +32,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+use crate::assets::Assets;
 use crate::layouts::Layouts;
 use include_dir::Dir;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
@@ -101,6 +102,8 @@ pub struct Content {
     pub home: Option<usize>,
     // The layouts its pages render with (set by `Site::load`).
     pub(crate) layouts: Layouts,
+    // The site's own static files (set by `Site::load`).
+    pub(crate) assets: Assets,
 }
 
 // Names defined in code that content can clash with or refer to.
@@ -128,6 +131,14 @@ impl Content {
             Target::Listing(idx) => &self.listings.get(idx)?.intro,
         };
         first_paragraph(body)
+    }
+
+    /// The URL of one of the site's assets (`Site::assets`), by its path
+    /// there: `/assets/<path>?v=<fingerprint>`, served cached for good. A
+    /// path that isn't an asset gets no fingerprint, and 404s.
+    #[must_use]
+    pub fn asset_href(&self, path: &str) -> String {
+        self.assets.href(path)
     }
 
     // The site's name: the `site` key in the root `index.md` frontmatter.
@@ -201,6 +212,7 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
         nav: nav.into_iter().map(|(_, link)| link).collect(),
         home,
         layouts: Layouts::default(),
+        assets: Assets::default(),
     })
 }
 
