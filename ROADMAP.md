@@ -309,6 +309,81 @@ of `cd` paths is a cheap extra, since every path is known.
   and paths.
 - **Released additively** (0.10.2); no break was needed.
 
+### 8. Interactivity: site assets and htmx
+
+Pages are server-rendered and every action is a form post and a full reload.
+That holds for the guestbook, but an app like a todo list (mark done, add,
+delete, drag to reorder) wants actions to update in place, without a reload.
+The driver is a planned todo app; the guestbook, which already has forms,
+tries each piece first.
+
+**The approach is hypermedia: htmx over server-rendered maud, not a
+client-side framework.** The server stays the only renderer, so list logic,
+validation and markup live in Rust where the SSH frontend can use them too;
+a single-page app would move the interface into JavaScript that SSH can't
+share, and add a second template language, mirrored types and a JS
+toolchain. Plain forms keep working without JS; htmx enhances them. Sites
+that want an SPA can still build one over JSON routes (axum's `Json` works
+today), and an island of client state (an offline list, a map) can sit
+inside an htmx page.
+
+Two ways to use htmx, used together:
+
+- **Boost** (`hx-boost`, like Turbo Drive): links and forms are fetched and
+  the `<body>` swapped, with no server changes. The site-wide default.
+- **Fragments** (`hx-post` + `hx-target`, like Turbo Frames): a handler
+  returns only what changed (a list item), rendered by the same maud
+  function as the full page. Used where an action's effect is local: it
+  keeps focus in an add box and scroll in a long list. A handler without a
+  fragment falls back to boost.
+
+**What the engine adds**, each additive (0.10.x):
+
+1. **Site assets.** `Site::assets(&ASSETS)`: an `include_dir!` of the
+   site's own files (JS, CSS, images, fonts), served under `/assets/…`,
+   fingerprinted as `/style.css` is (`immutable` at the current
+   fingerprint, `no-cache` otherwise); `asset_href(path)` for layouts.
+   Plus a site stylesheet linked in `<head>` after Drizzle, so custom CSS
+   loads without a flash. Scripts need no head hook: a module script in the
+   body is deferred anyway. No bundler; plain ES modules and vendored
+   libraries (htmx, SortableJS) served from the site's origin, which also
+   permits a strict `script-src 'self'`.
+2. **`Site::htmx()`**, opt-in: serves a vendored, fingerprinted htmx,
+   adds the script and `hx-boost` to the page frame, adds `Vary:
+   HX-Request`, and sets safe defaults (below).
+3. **An `Htmx` extractor** over the request headers, whose `fragment()`
+   tells a handler to return a fragment rather than a redirect. A boosted
+   request also sends `HX-Request`, so "fragment" means `HX-Request`
+   without `HX-Boosted`; checking the raw header would swap a lone list
+   item in for the whole page.
+4. **Cross-origin protection by default** (finding 3), opt-out for APIs.
+   Its trigger, a second site with forms, has arrived, and every enhanced
+   post needs it.
+
+**Defaults the engine owns**, each a gotcha otherwise:
+
+- `Vary: HX-Request`, or a cache can serve a fragment at a page's URL and
+  Back shows a bare list item.
+- `historyCacheSize: 0`: htmx otherwise keeps page snapshots in
+  `localStorage`, signed-in pages included, in plain text. Back refetches.
+- `responseHandling` swaps `422`: htmx 2 ignores 4xx by default, so a form
+  re-rendered with errors would silently do nothing.
+- Focus after a boosted swap: a real load resets focus and is announced by
+  screen readers; a swap isn't. Move focus to `<main>` after each boosted
+  swap (htmx keeps the `<title>` in sync).
+
+Content pages stay pre-rendered and the frame hook still runs per request,
+so boost needs nothing from them. SSH is unaffected: the same domain
+functions serve HTML handlers, JSON handlers and SSH keys.
+
+**Deferred:** server push (another device's change appearing live) is
+SSE, which htmx's extension consumes, plus a change hub
+(`tokio::sync::broadcast`) that open SSH sessions could redraw from too;
+it waits for shared lists. Offline use (a grocery list in a supermarket
+basement) is client state, a service worker and sync; it waits for the
+todo app to need it. A first-class JSON API (token auth, a JSON error
+shape, CORS, maybe OpenAPI) is its own step.
+
 ## Decisions
 
 | Decision | Choice | Rejected | Why |
@@ -324,6 +399,8 @@ of `cd` paths is a cheap extra, since every path is known.
 | Driver | Second site built as an app | Designing the API up front | Matches "API grows from what sites need" |
 | SSH presentation | Site-replaceable layout over engine components (default layout built from the same ones) | An interactive screen inside the engine's fixed UI; a site-owned whole SSH session | Mirrors the web: the engine owns machinery, the site owns layout. A fixed UI couldn't drop the nav footer for a terminal; owning the session would make every site re-implement SSH plumbing |
 | Virtual terminal scrolling | Up/down scroll the page; no command history | PgUp/PgDn; history on arrows | Laptops often lack PgUp/PgDn; a novelty shell needs scrolling more than history |
+| Interactivity | htmx over server-rendered maud, opt-in: boost site-wide, fragments per handler | A client framework (Vue, React, Svelte) as the default; a Sherwood-owned boost script | One renderer, shared with SSH; works without JS; no JS toolchain. htmx is mature and needs no build. SPAs stay possible over JSON routes |
+| Site JS and CSS | Embedded, fingerprinted site assets; vendored libraries; no bundler | CDN links; an engine build step | One binary; same-origin scripts allow a strict CSP; a site wanting TypeScript can build it itself |
 
 ## Future considerations
 
@@ -331,11 +408,11 @@ Not planned; recorded so they're picked up when a site needs them.
 
 | Need | Likely answer |
 |---|---|
-| Interactivity | htmx over server-rendered maud, not a JS framework |
-| Live updates | axum's built-in SSE / WebSocket |
+| Live updates | axum's built-in SSE / WebSocket (planned with step 8's server push) |
+| JSON API | axum `Json` routes today; token auth, error shape, CORS, OpenAPI later |
 | Email | `lettre` |
 | Background jobs | `tokio::spawn`, then `apalis` |
-| Uploads, static files | `tower-http` `ServeDir`, or `include_dir` |
+| Uploads | `tower-http` `ServeDir` over a volume (embedded static files: step 8) |
 | Rate limiting | `tower_governor` |
 | An ORM | SeaORM, if raw SQL becomes a burden |
 | Drizzle as an optional feature | Deferred (thombruce/thombruce.com#28) |
@@ -419,8 +496,8 @@ Open:
 3. **Cross-origin protection could be an engine default.** Every site with
    forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
    (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,
-   would make sites safe without thinking about it. Wait for a second site
-   with forms before moving it.
+   would make sites safe without thinking about it. Planned in step 8,
+   whose enhanced posts all need it.
 4. **Sites can't build a `ScreenContext`** (it's `#[non_exhaustive]`), so a
    site tests its screen and action functions by calling their inner logic
    directly, as the guestbook does. Fine so far; a `ScreenContext::new` if
