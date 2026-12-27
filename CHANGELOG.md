@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
+Interactivity (ROADMAP step 8): a site's own files, htmx, and
+cross-origin protection by default. Sites change their requirement to
+`sherwood = "0.11"`.
+
 ### Changed
 
+- Requires drizzle-css 0.1.10 (no focus ring on `<main>` focused by
+  script, for htmx's boost).
 - **May refuse posts that worked before.** Every registered route now
   refuses a browser's cross-origin form post
   (and other unsafe methods) with a 403: `Sec-Fetch-Site` other than
