@@ -339,11 +339,13 @@ Two ways to use htmx, used together:
 
 **What the engine adds**, each additive (0.10.x):
 
-1. **Site assets.** `Site::assets(&ASSETS)`: an `include_dir!` of the
+1. **Site assets** ✅ (unreleased). `Site::assets(&ASSETS)`: an `include_dir!` of the
    site's own files (JS, CSS, images, fonts), served under `/assets/…`,
    fingerprinted as `/style.css` is (`immutable` at the current
-   fingerprint, `no-cache` otherwise); `asset_href(path)` for layouts.
-   Plus a site stylesheet linked in `<head>` after Drizzle, so custom CSS
+   fingerprint, `no-cache` otherwise); `Content::asset_href(path)` links
+   them, from handlers (`SiteContent`) and listing layouts (doc layouts get
+   only `&Doc`, so they can't yet). Plus a site stylesheet
+   (`Site::stylesheet`) linked in `<head>` after Drizzle, so custom CSS
    loads without a flash. Scripts need no head hook: a module script in the
    body is deferred anyway. No bundler; plain ES modules and vendored
    libraries (htmx, SortableJS) served from the site's origin, which also

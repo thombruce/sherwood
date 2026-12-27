@@ -23,7 +23,7 @@ pub enum Frame<'a> {
 // without splicing (it never is) would still be valid.
 const FRAME_MARKER: &str = "<!--sherwood:frame-->";
 
-// A full HTML document: doctype, head (stylesheet, title with the site name),
+// A full HTML document: doctype, head (Drizzle, then any site stylesheet; title with the site name),
 // generated nav, and `body` as the main content. Public so a site's dynamic
 // routes render inside the same frame: pass the handler's `SiteContent`, which
 // also carries this request's part of the nav (`Site::frame`). The nav is
@@ -43,6 +43,9 @@ pub fn render(title: &str, body: &Markup, content: &Content, frame: Frame) -> St
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 link rel="stylesheet" href=(assets::stylesheet_href());
+                @if let Some(href) = content.assets.stylesheet_href() {
+                    link rel="stylesheet" href=(href);
+                }
                 title {
                     (title)
                     @if let Some(site) = content.site_name() { " · " (site) }

@@ -16,7 +16,7 @@
 //!
 //! The site's name (the `<title>` suffix) is the `site` key in the root
 //! `index.md` frontmatter. The engine serves the drizzle-css stylesheet at
-//! `/style.css`.
+//! `/style.css`, and a site's own files ([`Site::assets`]) under `/assets/`.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -172,6 +172,9 @@ pub struct Site<S = ()> {
     ssh_layout: Option<ssh::LayoutFn<S>>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
+    // The site's own static files and stylesheet, from `assets`/`stylesheet`.
+    assets: Option<&'static Dir<'static>>,
+    stylesheet: Option<&'static str>,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<rate_limit::Limiter>,
@@ -205,6 +208,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             ssh_layout: None,
             layers: Vec::new(),
             layouts: Layouts::default(),
+            assets: None,
+            stylesheet: None,
             trusted_proxy_header: None,
             rate_limiter: None,
         }
@@ -372,6 +377,26 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
+    /// Serve the site's own static files (JS, CSS, images, fonts), embedded
+    /// with `include_dir!`, under `/assets/`. Link them with
+    /// [`Content::asset_href`], which fingerprints the URL so each version is
+    /// cached for good. Content can't also live under `/assets/` (`load`
+    /// fails).
+    #[must_use]
+    pub const fn assets(mut self, assets: &'static Dir<'static>) -> Self {
+        self.assets = Some(assets);
+        self
+    }
+
+    /// Link one of the site's assets as a stylesheet on every page, after
+    /// Drizzle's, so it can override it. `path` must be in [`Site::assets`],
+    /// or `load` fails.
+    #[must_use]
+    pub const fn stylesheet(mut self, path: &'static str) -> Self {
+        self.stylesheet = Some(path);
+        self
+    }
+
     /// Discover all content. Content at a registered path is skipped (with a
     /// warning).
     ///
@@ -386,6 +411,21 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let registry = routes::registry(&paths, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
+        content.assets =
+            assets::Assets::load(self.assets, self.stylesheet).map_err(Error::Content)?;
+        if self.assets.is_some()
+            && let Some(path) = content
+                .docs
+                .iter()
+                .map(|doc| &doc.path)
+                .chain(content.listings.iter().map(|listing| &listing.path))
+                .find(|path| path.starts_with(assets::PREFIX))
+        {
+            return Err(Error::Content(format!(
+                "{path}: content can't live under {}, where the site's assets are served",
+                assets::PREFIX
+            )));
+        }
         Ok(Arc::new(content))
     }
 
@@ -526,7 +566,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     }
 
     /// Load content, then write the site as static files under `dir`: each
-    /// doc and listing as `<path>/index.html`, plus `style.css` and `404.html`.
+    /// doc and listing as `<path>/index.html`, plus `style.css`, the site's
+    /// assets under `assets/`, and `404.html`.
     /// Links are root-relative, so serve `dir` at a domain's root.
     ///
     /// # Errors
@@ -554,6 +595,13 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             std::fs::write(page_dir.join("index.html"), html)?;
         }
         std::fs::write(dir.join("style.css"), drizzle_css::CSS_MIN)?;
+        for (path, bytes) in content.assets.files() {
+            let file = dir.join(assets::PREFIX.trim_start_matches('/')).join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(file, bytes)?;
+        }
         std::fs::write(
             dir.join("404.html"),
             view::not_found(&content, view::Frame::None),
@@ -652,11 +700,33 @@ async fn shutdown_signal() {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
-    use include_dir::include_dir;
+    use include_dir::{DirEntry, File, include_dir};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     static FIXTURES: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures");
+    static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures-assets");
+    // Content under /assets/, where a site's assets are served.
+    static SHADOWING: Dir = Dir::new(
+        "",
+        &[DirEntry::Dir(Dir::new(
+            "assets",
+            &[DirEntry::File(File::new("assets/app.md", b"# App\n"))],
+        ))],
+    );
+
+    #[test]
+    fn assets_are_checked_at_load() {
+        let missing = Site::new(&FIXTURES)
+            .layout(SHOUT)
+            .assets(&ASSETS)
+            .stylesheet("nope.css");
+        assert!(matches!(missing.load(), Err(Error::Content(msg)) if msg.contains("nope.css")),);
+        let shadowed = Site::new(&SHADOWING).assets(&ASSETS);
+        assert!(matches!(shadowed.load(), Err(Error::Content(msg)) if msg.contains("/assets/app")),);
+        // Without assets, content there is just content.
+        assert!(Site::new(&SHADOWING).load().is_ok());
+    }
 
     // fixtures/shout.md selects a site layout, so register one by that name.
     const SHOUT: DocLayout = DocLayout {
@@ -668,7 +738,7 @@ mod tests {
     #[test]
     fn export_writes_every_page() -> TestResult {
         let dir = std::env::temp_dir().join(format!("sherwood-export-{}", std::process::id()));
-        let site = Site::new(&FIXTURES).layout(SHOUT);
+        let site = Site::new(&FIXTURES).layout(SHOUT).assets(&ASSETS);
         site.export(&dir)?;
 
         let content = site.load()?;
@@ -684,6 +754,7 @@ mod tests {
         assert!(dir.join("index.html").is_file());
         assert!(dir.join("style.css").is_file());
         assert!(dir.join("404.html").is_file());
+        assert!(dir.join("assets/js/app.js").is_file());
         // A static export has no request, so no frame and no marker.
         let about = std::fs::read_to_string(dir.join("about/index.html"))?;
         assert!(!about.contains("sherwood:frame"), "{about}");

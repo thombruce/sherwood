@@ -157,6 +157,7 @@ mod tests {
             nav: Vec::new(),
             home: None,
             layouts: crate::layouts::Layouts::default(),
+            assets: crate::assets::Assets::default(),
         })
     }
 
