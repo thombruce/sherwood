@@ -60,6 +60,12 @@ pub use layouts::{DocLayout, IndexLayout};
 pub use routes::SiteContent;
 pub use screen::{Action, Outcome, ScreenContext};
 pub use view::page;
+
+/// Building blocks for a site's own SSH layout (`Site::ssh_layout`).
+pub mod tui {
+    pub use crate::input::{Key, LineInput};
+    pub use crate::ssh::{PageView, SshLayout, Step};
+}
 // Layouts build terminal text from ratatui types; re-exported so a site uses
 // the engine's exact (pinned) version.
 pub use ratatui;
@@ -162,6 +168,8 @@ pub struct Site<S = ()> {
     identity: Option<identity::IdentityFn<S>>,
     // The per-request part of every page's nav, from `frame`.
     frame: Option<frame::FrameFn<S>>,
+    // A site's own SSH layout, from `ssh_layout`.
+    ssh_layout: Option<ssh::LayoutFn<S>>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -194,6 +202,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             actions: Vec::new(),
             identity: None,
             frame: None,
+            ssh_layout: None,
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
@@ -296,6 +305,26 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         Fut: std::future::Future<Output = Option<maud::Markup>> + Send + 'static,
     {
         self.frame = Some(frame::boxed(frame));
+        self
+    }
+
+    // Replace the SSH frontend's layout: `layout` gets a `ScreenContext`
+    // (the site's state, its content, who's visiting) when a session's shell
+    // opens, and returns the site's `tui::SshLayout`, which draws the whole
+    // screen and gets every key. Build it from the `tui` components and
+    // `Content::terminal_text`. The default layout's screens and actions
+    // (`screen`, `action`) aren't shown by a site's own. Calling this again
+    // replaces the layout.
+    #[must_use]
+    pub fn ssh_layout<F, L>(mut self, layout: F) -> Self
+    where
+        F: Fn(ScreenContext<S>) -> L + Send + Sync + 'static,
+        L: tui::SshLayout + 'static,
+    {
+        self.ssh_layout = Some(Arc::new(move |ctx| {
+            let boxed: Box<dyn tui::SshLayout> = Box::new(layout(ctx));
+            boxed
+        }));
         self
     }
 
@@ -467,6 +496,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let identity = self.identity.clone();
         let actions = Arc::new(self.actions.clone());
         let state = self.state.clone();
+        let layout = self.ssh_layout.clone();
         tokio::spawn(async move {
             let host_key = config.ssh_host_key.as_deref();
             let extras = ssh::Extras {
@@ -474,6 +504,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 screens,
                 actions,
                 identity,
+                layout,
             };
             if let Err(err) = ssh::serve(ssh_addr, host_key, content, extras).await {
                 tracing::error!("ssh server error: {err}");

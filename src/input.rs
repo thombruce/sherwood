@@ -4,8 +4,10 @@
 //! screens), so UTF-8, escape sequences and control characters are handled in
 //! one place.
 
-/// A key, decoded from the bytes a terminal sends.
+/// A key, decoded from the bytes a terminal sends. More keys may be added,
+/// so a `match` needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Key {
     /// A printable character (never a control character).
     Char(char),
@@ -162,41 +164,83 @@ fn text(bytes: &[u8]) -> Text {
         .map_or(Text::Invalid(1), |c| Text::Char(c, c.len_utf8()))
 }
 
-/// A one-line text field: what's been typed, up to a cap, never containing
-/// control characters (so nothing typed or pasted can carry an escape
-/// sequence on to the site).
+/// A one-line text field, with a cursor that Left and Right move.
+///
+/// What's typed is capped and never contains control characters, so nothing
+/// typed or pasted can carry an escape sequence on to the site.
 pub struct LineInput {
     text: String,
     max_chars: usize,
+    // The cursor, in characters from the start.
+    cursor: usize,
 }
 
 impl LineInput {
+    /// An empty line holding at most `max_chars` characters.
+    #[must_use]
     pub const fn new(max_chars: usize) -> Self {
         Self {
             text: String::new(),
             max_chars,
+            cursor: 0,
         }
     }
 
+    /// What's been typed.
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Apply an editing key. Returns whether the text changed.
+    /// What's before the cursor: measure it to place the terminal's cursor.
+    #[must_use]
+    pub fn before_cursor(&self) -> &str {
+        self.text.get(..self.byte(self.cursor)).unwrap_or_default()
+    }
+
+    /// Take what's been typed, leaving the line empty (after Enter, say).
+    pub fn take(&mut self) -> String {
+        self.cursor = 0;
+        std::mem::take(&mut self.text)
+    }
+
+    /// Apply an editing key: a character, Backspace, Ctrl-U (clear), Left or
+    /// Right. Returns whether the line or its cursor changed.
     pub fn edit(&mut self, key: Key) -> bool {
         match key {
             Key::Char(c) if accepted(c) && self.text.chars().count() < self.max_chars => {
-                self.text.push(c);
+                self.text.insert(self.byte(self.cursor), c);
+                self.cursor = self.cursor.saturating_add(1);
                 true
             }
-            Key::Backspace => self.text.pop().is_some(),
+            Key::Backspace if self.cursor > 0 => {
+                self.cursor = self.cursor.saturating_sub(1);
+                self.text.remove(self.byte(self.cursor));
+                true
+            }
             Key::CtrlU => {
                 let had = !self.text.is_empty();
-                self.text.clear();
+                self.take();
                 had
+            }
+            Key::Left if self.cursor > 0 => {
+                self.cursor = self.cursor.saturating_sub(1);
+                true
+            }
+            Key::Right if self.cursor < self.text.chars().count() => {
+                self.cursor = self.cursor.saturating_add(1);
+                true
             }
             _ => false,
         }
+    }
+
+    // The byte offset of the `chars`th character (the end if past it).
+    fn byte(&self, chars: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map_or(self.text.len(), |(i, _)| i)
     }
 }
 
@@ -322,5 +366,30 @@ mod tests {
         assert!(line.edit(Key::CtrlU));
         assert_eq!(line.text(), "");
         assert!(!line.edit(Key::Backspace));
+    }
+
+    #[test]
+    fn the_cursor_moves_and_edits_mid_line() {
+        let mut line = LineInput::new(20);
+        for c in "cd blg".chars() {
+            line.edit(Key::Char(c));
+        }
+        assert!(line.edit(Key::Left));
+        assert!(line.edit(Key::Left));
+        assert_eq!(line.before_cursor(), "cd b");
+        line.edit(Key::Char('é'));
+        assert_eq!(line.text(), "cd bélg", "typed at the cursor");
+        assert!(line.edit(Key::Backspace));
+        line.edit(Key::Char('l'));
+        line.edit(Key::Backspace);
+        line.edit(Key::Char('o'));
+        line.edit(Key::Right);
+        assert_eq!(line.text(), "cd bolg");
+        assert_eq!(line.before_cursor(), "cd bol");
+        assert!(line.edit(Key::Right));
+        assert!(!line.edit(Key::Right), "stops at the end");
+        assert_eq!(line.take(), "cd bolg");
+        assert_eq!((line.text(), line.before_cursor()), ("", ""));
+        assert!(!line.edit(Key::Left), "stops at the start");
     }
 }
