@@ -158,6 +158,7 @@ mod tests {
             home: None,
             layouts: crate::layouts::Layouts::default(),
             assets: crate::assets::Assets::default(),
+            htmx: false,
         })
     }
 

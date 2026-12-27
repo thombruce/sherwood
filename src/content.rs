@@ -104,6 +104,8 @@ pub struct Content {
     pub(crate) layouts: Layouts,
     // The site's own static files (set by `Site::load`).
     pub(crate) assets: Assets,
+    // Whether pages load htmx (`Site::htmx`, set by `Site::load`).
+    pub(crate) htmx: bool,
 }
 
 // Names defined in code that content can clash with or refer to.
@@ -213,6 +215,7 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
         home,
         layouts: Layouts::default(),
         assets: Assets::default(),
+        htmx: false,
     })
 }
 

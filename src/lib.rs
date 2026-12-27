@@ -42,6 +42,7 @@ mod assets;
 mod client_ip;
 pub mod content;
 mod frame;
+mod htmx;
 mod identity;
 mod input;
 pub mod layouts;
@@ -175,6 +176,8 @@ pub struct Site<S = ()> {
     // The site's own static files and stylesheet, from `assets`/`stylesheet`.
     assets: Option<&'static Dir<'static>>,
     stylesheet: Option<&'static str>,
+    // Whether pages load htmx, from `htmx`.
+    htmx: bool,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<rate_limit::Limiter>,
@@ -210,6 +213,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             layouts: Layouts::default(),
             assets: None,
             stylesheet: None,
+            htmx: false,
             trusted_proxy_header: None,
             rate_limiter: None,
         }
@@ -398,6 +402,21 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
+    /// Load htmx on every page, with boost on: links and forms are fetched
+    /// and the page's body swapped, with no server changes, so navigation
+    /// and form posts don't reload the page. Plain forms keep working
+    /// without JavaScript. The engine serves a vendored htmx (2.x) at
+    /// `/htmx.js`, sends `Vary: HX-Request` on every response, and sets
+    /// safe defaults: no history cache (Back reloads), error responses are
+    /// swapped like any other (a form re-rendered with its errors, a failed
+    /// login, a 404: htmx ignores them by default, so a boosted click would
+    /// do nothing), and focus moves to `<main>` after a boosted swap.
+    #[must_use]
+    pub const fn htmx(mut self) -> Self {
+        self.htmx = true;
+        self
+    }
+
     /// Discover all content. Content at a registered path is skipped (with a
     /// warning).
     ///
@@ -421,10 +440,16 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 assets::PREFIX
             )));
         }
-        let paths: Vec<&'static str> = self.routes.iter().map(|(path, _)| *path).collect();
+        let mut paths: Vec<&'static str> = self.routes.iter().map(|(path, _)| *path).collect();
+        // The engine's own route, so content there is skipped and a site
+        // route there fails as a duplicate.
+        if self.htmx {
+            paths.push(htmx::PATH);
+        }
         let registry = routes::registry(&paths, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
         content.layouts = self.layouts.clone();
+        content.htmx = self.htmx;
         content.assets =
             assets::Assets::load(self.assets, self.stylesheet).map_err(Error::Content)?;
         if self.assets.is_some()
@@ -580,8 +605,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     }
 
     /// Load content, then write the site as static files under `dir`: each
-    /// doc and listing as `<path>/index.html`, plus `style.css`, the site's
-    /// assets under `assets/`, and `404.html`.
+    /// doc and listing as `<path>/index.html`, plus `style.css`, `htmx.js`
+    /// (with [`Site::htmx`]), the site's assets under `assets/`, and
+    /// `404.html`.
     /// Links are root-relative, so serve `dir` at a domain's root.
     ///
     /// # Errors
@@ -609,6 +635,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             std::fs::write(page_dir.join("index.html"), html)?;
         }
         std::fs::write(dir.join("style.css"), drizzle_css::CSS_MIN)?;
+        if self.htmx {
+            std::fs::write(dir.join(htmx::PATH.trim_start_matches('/')), htmx::JS)?;
+        }
         for (path, bytes) in content.assets.files() {
             let file = dir.join(assets::PREFIX.trim_start_matches('/')).join(path);
             if let Some(parent) = file.parent() {
@@ -813,7 +842,7 @@ mod tests {
     #[test]
     fn export_writes_every_page() -> TestResult {
         let dir = std::env::temp_dir().join(format!("sherwood-export-{}", std::process::id()));
-        let site = Site::new(&FIXTURES).layout(SHOUT).assets(&ASSETS);
+        let site = Site::new(&FIXTURES).layout(SHOUT).assets(&ASSETS).htmx();
         site.export(&dir)?;
 
         let content = site.load()?;
@@ -829,6 +858,7 @@ mod tests {
         assert!(dir.join("index.html").is_file());
         assert!(dir.join("style.css").is_file());
         assert!(dir.join("404.html").is_file());
+        assert_eq!(std::fs::read_to_string(dir.join("htmx.js"))?, htmx::JS);
         // Every asset, at its path under assets/.
         assert_eq!(
             std::fs::read(dir.join("assets/app.css"))?,

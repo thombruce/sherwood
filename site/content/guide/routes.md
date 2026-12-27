@@ -141,6 +141,16 @@ Site::new(&CONTENT)
 
 It applies to the route's form posts and other unsafe methods; reading the page stays under the site-wide limit. So take attempts by POST: a route that checks a code or token on GET (say, `?token=` in a link) gets no tighter limit. A client over it gets `429 Too Many Requests` with a `Retry-After`. Like the site-wide limit, it counts public addresses only, so behind a proxy it needs `$TRUSTED_PROXY_HEADER`. The path must be a registered route given one limit of at least 1, or the site fails to load.
 
+## htmx
+
+`Site::htmx()` makes forms and links feel like an app's without changing them: htmx (served by the engine at `/htmx.js`) fetches each link and form and swaps in the new page's body, so nothing reloads. Pages work the same without JavaScript.
+
+```rust
+Site::new(&CONTENT).htmx()
+```
+
+The engine takes care of the parts that go wrong otherwise. Every response carries `Vary: HX-Request`, so a cache never mixes htmx's requests with a browser's. htmx keeps no snapshots of pages (signed-in ones included), so Back reloads the page. Error responses are swapped like any other, so a form re-rendered with its errors, a failed login or a 404 shows up: render them as pages, as you would without htmx. Focus moves to `<main>` after each swap, as a page load would move it.
+
 ## Middleware
 
 `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.

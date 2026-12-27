@@ -350,9 +350,12 @@ Two ways to use htmx, used together:
    body is deferred anyway. No bundler; plain ES modules and vendored
    libraries (htmx, SortableJS) served from the site's origin, which also
    permits a strict `script-src 'self'`.
-2. **`Site::htmx()`**, opt-in: serves a vendored, fingerprinted htmx,
+2. **`Site::htmx()`** ✅ (unreleased), opt-in: serves a vendored,
+   fingerprinted htmx (2.0.11; 4.x is still `next` on npm) at `/htmx.js`,
    adds the script and `hx-boost` to the page frame, adds `Vary:
-   HX-Request`, and sets safe defaults (below).
+   HX-Request`, and sets safe defaults (below). Checked in a browser on the
+   guestbook: boosted links, form errors, sign-in redirects, the frame
+   hook, Back and a 404.
 3. **An `Htmx` extractor** over the request headers, whose `fragment()`
    tells a handler to return a fragment rather than a redirect. A boosted
    request also sends `HX-Request`, so "fragment" means `HX-Request`
@@ -367,9 +370,15 @@ Two ways to use htmx, used together:
 - `Vary: HX-Request`, or a cache can serve a fragment at a page's URL and
   Back shows a bare list item.
 - `historyCacheSize: 0`: htmx otherwise keeps page snapshots in
-  `localStorage`, signed-in pages included, in plain text. Back refetches.
-- `responseHandling` swaps `422`: htmx 2 ignores 4xx by default, so a form
-  re-rendered with errors would silently do nothing.
+  `sessionStorage`, signed-in pages included, in plain text. Back reloads
+  the page (`refreshOnHistoryMiss`), and not as an htmx request
+  (`historyRestoreAsHxRequest: false`), which a handler could answer with
+  a fragment.
+- `responseHandling` swaps every 4xx and 5xx: htmx 2 ignores them by
+  default, so under boost a form re-rendered with errors, a failed login
+  (401, the guestbook's), a 404 or a 429 would silently do nothing. Every
+  error response here is a page meant to be seen. (The plan said 422 only;
+  the browser check found the 401.)
 - Focus after a boosted swap: a real load resets focus and is announced by
   screen readers; a swap isn't. Move focus to `<main>` after each boosted
   swap (htmx keeps the `<title>` in sync).
