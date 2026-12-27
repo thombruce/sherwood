@@ -54,7 +54,32 @@ pub struct Extras<S> {
     pub screens: Screens<S>,
     pub actions: Actions<S>,
     pub identity: Option<IdentityFn<S>>,
+    pub layout: Option<LayoutFn<S>>,
 }
+
+/// A site's own SSH layout (`Site::ssh_layout`), replacing the default.
+///
+/// It draws the whole screen and gets every key. The engine keeps SSH,
+/// sign-in, sizing and output; Ctrl-C and Ctrl-D still quit.
+pub trait SshLayout: Send {
+    /// Draw the screen. Set the frame's cursor position to show a cursor.
+    fn draw(&mut self, frame: &mut Frame);
+    /// A key the visitor pressed. The screen is redrawn after each.
+    fn key(&mut self, key: Key) -> Step;
+}
+
+/// What happens after a key, for `SshLayout::key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Step {
+    /// Keep going.
+    Stay,
+    /// End the session (as `q` does in the default layout).
+    Quit,
+}
+
+// A site's layout factory, run once a session's shell opens.
+pub type LayoutFn<S> = Arc<dyn Fn(ScreenContext<S>) -> Box<dyn SshLayout> + Send + Sync>;
 
 // Longest line a visitor can type into an action's prompt.
 const MAX_INPUT_CHARS: usize = 1000;
@@ -246,6 +271,8 @@ impl<S: Clone + Send + Sync + 'static> Server for AppServer<S> {
             screens: Arc::clone(&self.extras.screens),
             actions: Arc::clone(&self.extras.actions),
             identity: self.extras.identity.clone(),
+            layout_fn: self.extras.layout.clone(),
+            layout: None,
             user: None,
             decoder: Decoder::default(),
             prompt: None,
@@ -276,6 +303,10 @@ struct Conn<S> {
     // The site's key lookup, if it has one, and who it found.
     identity: Option<IdentityFn<S>>,
     user: Option<String>,
+    // The site's own layout, if it has one (made when the shell opens), in
+    // place of the default `App` and `ui`.
+    layout_fn: Option<LayoutFn<S>>,
+    layout: Option<Box<dyn SshLayout>>,
     // Set once the connection has signed in (anonymous counts), for the
     // accept loop's deadline.
     signed_in: Arc<AtomicBool>,
@@ -316,17 +347,87 @@ enum Open {
     Route(usize),
 }
 
+/// A scrollable page of text, for an SSH layout: drawn wrapped into its area,
+/// its scroll kept within the text. The default layout's page body is one.
+#[derive(Debug, Default)]
+pub struct PageView {
+    scroll: u16,
+    // The area and wrapped text it was last drawn with, so scrolling between
+    // draws clamps against the real layout.
+    height: u16,
+    lines: u16,
+}
+
+impl PageView {
+    /// A view at the top of its page.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            scroll: 0,
+            height: 0,
+            lines: 0,
+        }
+    }
+
+    /// Draw `text` into `area`, wrapped, at the current scroll.
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, text: Text<'_>) {
+        let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+        self.lines = u16::try_from(paragraph.line_count(area.width)).unwrap_or(u16::MAX);
+        self.height = area.height;
+        self.scroll = self.scroll.min(self.max_scroll());
+        frame.render_widget(paragraph.scroll((self.scroll, 0)), area);
+    }
+
+    /// Scroll for `Up` and `Down` (a line), `PageUp` and `PageDown` (a screen).
+    /// Returns whether `key` was one of them.
+    pub fn key(&mut self, key: Key) -> bool {
+        match key {
+            Key::Up => self.scroll_up(1),
+            Key::Down => self.scroll_down(1),
+            Key::PageUp => self.scroll_up(self.page()),
+            Key::PageDown => self.page_down(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Down `lines`, stopping where the text's end meets the area's.
+    pub fn scroll_down(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_add(lines).min(self.max_scroll());
+    }
+
+    /// Up `lines`, stopping at the top.
+    pub const fn scroll_up(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_sub(lines);
+    }
+
+    /// Down a screen.
+    pub fn page_down(&mut self) {
+        self.scroll_down(self.page());
+    }
+
+    /// Back to the top, for a new page.
+    pub const fn to_top(&mut self) {
+        self.scroll = 0;
+    }
+
+    const fn page(&self) -> u16 {
+        if self.height == 0 { 1 } else { self.height }
+    }
+
+    const fn max_scroll(&self) -> u16 {
+        self.lines.saturating_sub(self.height)
+    }
+}
+
 // UI state, kept separate from the SSH plumbing so its navigation logic is
-// testable without a live session. `content_h`/`content_lines` are recorded on
-// each render so key handling can page/clamp scrolling against the real layout.
+// testable without a live session.
 struct App {
     screen: Screen,
     home: usize,
     list_page: usize,
     list_of: usize,
-    scroll: u16,
-    content_h: u16,
-    content_lines: u16,
+    view: PageView,
     // A route screen to (re)load before the next draw.
     needs_load: bool,
 }
@@ -338,9 +439,7 @@ impl App {
             home,
             list_page: 0,
             list_of: 0,
-            scroll: 0,
-            content_h: 0,
-            content_lines: 0,
+            view: PageView::new(),
             needs_load: false,
         }
     }
@@ -348,7 +447,7 @@ impl App {
     // Open a route screen; its text loads before the next draw.
     const fn open_route(&mut self, idx: usize) {
         self.screen = Screen::Route(idx);
-        self.scroll = 0;
+        self.view.to_top();
         self.needs_load = true;
     }
 
@@ -362,7 +461,7 @@ impl App {
                 Screen::Listing(idx)
             }
         };
-        self.scroll = 0;
+        self.view.to_top();
     }
 
     // Return from a doc to its listing, keeping the list page we came from —
@@ -374,7 +473,7 @@ impl App {
             self.list_of = idx;
         }
         self.screen = Screen::Listing(idx);
-        self.scroll = 0;
+        self.view.to_top();
     }
 
     const fn go_home(&mut self) {
@@ -386,22 +485,13 @@ impl App {
     const fn next_list_page(&mut self, entry_count: usize) {
         if self.list_page.saturating_add(1).saturating_mul(PAGE_SIZE) < entry_count {
             self.list_page = self.list_page.saturating_add(1);
-            self.scroll = 0;
+            self.view.to_top();
         }
     }
 
     const fn prev_list_page(&mut self) {
         self.list_page = self.list_page.saturating_sub(1);
-        self.scroll = 0;
-    }
-
-    fn scroll_down(&mut self, step: u16) {
-        let max = self.content_lines.saturating_sub(self.content_h);
-        self.scroll = self.scroll.saturating_add(step).min(max);
-    }
-
-    const fn scroll_up(&mut self, step: u16) {
-        self.scroll = self.scroll.saturating_sub(step);
+        self.view.to_top();
     }
 }
 
@@ -510,6 +600,13 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         self.ensure_term()?;
+        if let Some(make) = &self.layout_fn {
+            self.layout = Some(make(ScreenContext {
+                state: self.state.clone(),
+                content: Arc::clone(&self.content),
+                user: self.user.clone(),
+            }));
+        }
         self.render(channel, session)?;
         Ok(())
     }
@@ -520,16 +617,29 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // A site's layout is made when the shell opens; keys before then
+        // mustn't drive the default UI (or load its screens) instead.
+        if self.layout_fn.is_some() && self.layout.is_none() {
+            return Ok(());
+        }
         let mut dirty = false;
         for key in self.decoder.decode(data) {
-            // Ctrl-C and Ctrl-D always quit; q too, unless typing.
+            // Ctrl-C and Ctrl-D always quit; a site's layout decides the
+            // rest; in the default, q quits unless typing.
             let quit = matches!(key, Key::CtrlC | Key::CtrlD)
-                || (self.prompt.is_none() && matches!(key, Key::Char('q' | 'Q')));
+                || match self.layout.as_mut() {
+                    Some(layout) => layout.key(key) == Step::Quit,
+                    None => self.prompt.is_none() && matches!(key, Key::Char('q' | 'Q')),
+                };
             if quit {
                 // Show the cursor again before leaving.
                 session.data(channel, b"\x1b[?25h\r\nBye.\r\n".to_vec())?;
                 session.close(channel)?;
                 return Ok(());
+            }
+            if self.layout.is_some() {
+                dirty = true;
+                continue;
             }
             if self.prompt.is_some() {
                 dirty |= self.handle_prompt_key(key);
@@ -539,25 +649,11 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
                 }
                 continue;
             }
-            // A page's worth of scroll, for space / PageUp / PageDown.
-            let page = self.app.content_h.max(1);
+            if self.app.view.key(key) {
+                dirty = true;
+                continue;
+            }
             dirty |= match key {
-                Key::Up => {
-                    self.app.scroll_up(1);
-                    true
-                }
-                Key::Down => {
-                    self.app.scroll_down(1);
-                    true
-                }
-                Key::PageUp => {
-                    self.app.scroll_up(page);
-                    true
-                }
-                Key::PageDown => {
-                    self.app.scroll_down(page);
-                    true
-                }
                 Key::Esc => self.handle_key(0x1b),
                 Key::Char(c) => {
                     self.open_action(c) || u8::try_from(c).is_ok_and(|b| self.handle_key(b))
@@ -627,6 +723,9 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                 prompt.submitted = true;
                 false
             }
+            // Its line is drawn with a trailing `_`, not a cursor, so the
+            // cursor stays at the end.
+            Key::Left | Key::Right | Key::Home | Key::End => false,
             other => prompt.line.edit(other),
         }
     }
@@ -722,6 +821,10 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
 
     // Draw the UI and flush the accumulated ANSI down the channel.
     fn render(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), russh::Error> {
+        if let (Some(layout), Some(term)) = (self.layout.as_mut(), self.term.as_mut()) {
+            term.draw(|f| layout.draw(f))?;
+            return flush(term, channel, session);
+        }
         let route = RouteView {
             text: self.route_text.clone(),
             actions: self
@@ -746,23 +849,18 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         let content = self.content.as_ref();
         let user = self.user.as_deref();
         term.draw(|f| ui(f, app, content, &screens, &route, user))?;
-        let buf = std::mem::take(term.backend_mut().writer_mut());
-        if !buf.is_empty() {
-            session.data(channel, buf)?;
-        }
-        Ok(())
+        flush(term, channel, session)
     }
 
     // Handle one non-escape byte, dispatched by the current screen. Returns
     // whether it changed anything (so the caller knows to redraw). Space pages
     // docs down; other keys are screen-specific.
     fn handle_key(&mut self, b: u8) -> bool {
-        let step = self.app.content_h.max(1);
         match self.app.screen {
             Screen::Doc(idx) => {
                 let parent = self.content.docs.get(idx).and_then(|d| d.parent);
                 match (b, parent) {
-                    (b' ', _) => self.app.scroll_down(step),
+                    (b' ', _) => self.app.view.page_down(),
                     // 'b' or Esc returns to the doc's listing; 'h' goes home.
                     (b'b' | 0x1b, Some(p)) => self.app.back_to_listing(p),
                     (b'h', Some(_)) => self.app.go_home(),
@@ -807,7 +905,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
             }
             // A route screen: reload, or back home (it's reached from the root).
             Screen::Route(_) => match b {
-                b' ' => self.app.scroll_down(step),
+                b' ' => self.app.view.page_down(),
                 b'r' => self.reload(),
                 b'h' | b'b' | 0x1b => self.app.go_home(),
                 _ => return false,
@@ -826,6 +924,29 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         link.target
             .map(Open::Content)
             .or_else(|| screen_index(screens, &link.path).map(Open::Route))
+    }
+}
+
+// Send what the last draw wrote down the channel.
+fn flush(term: &mut Term, channel: ChannelId, session: &mut Session) -> Result<(), russh::Error> {
+    let buf = std::mem::take(term.backend_mut().writer_mut());
+    if !buf.is_empty() {
+        session.data(channel, buf)?;
+    }
+    Ok(())
+}
+
+impl Content {
+    /// A page's terminal rendering, by path: a doc through its layout's
+    /// terminal version, a listing as its intro and every entry. None if no
+    /// doc or listing has that path. For a site's own SSH layout.
+    #[must_use]
+    pub fn terminal_text(&self, path: &str) -> Option<Text<'static>> {
+        if let Some(doc) = self.docs.iter().find(|d| d.path == path) {
+            return Some(layouts::doc_text(doc, self));
+        }
+        let listing = self.listings.iter().find(|l| l.path == path)?;
+        Some(Text::from(listing_text(listing, None, self)))
     }
 }
 
@@ -912,7 +1033,7 @@ fn ui(
             .get(idx)
             .map(|l| {
                 (
-                    Text::from(listing_text(l, app.list_page, content)),
+                    Text::from(listing_text(l, Some(app.list_page), content)),
                     listing_footer(l, app.list_page),
                 )
             })
@@ -974,16 +1095,8 @@ fn ui(
         frame.render_widget(input_line(prompt, input_area.width), input_area);
     }
 
-    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
-    let lines = u16::try_from(paragraph.line_count(body.width)).unwrap_or(u16::MAX);
-
-    // Record layout for the next key event and clamp scroll to the content.
-    app.content_h = body.height;
-    app.content_lines = lines;
-    app.scroll = app.scroll.min(lines.saturating_sub(body.height));
-
     // Body left-aligned (centered prose reads badly); footer centered.
-    frame.render_widget(paragraph.scroll((app.scroll, 0)), body);
+    app.view.render(frame, body, text);
     frame.render_widget(footer, foot);
 }
 
@@ -1119,9 +1232,10 @@ fn doc_footer(doc: &Doc, content: &Content, screens: &[&'static str]) -> String 
 }
 
 // A listing's body: its intro (or title), then the current page's numbered
-// entries, with a page counter when there's more than one page. The listing's
-// layout may add detail lines under each entry (see layouts/).
-fn listing_text(listing: &Listing, list_page: usize, content: &Content) -> String {
+// entries, with a page counter when there's more than one page; or, with no
+// page, every entry, bulleted. The listing's layout may add detail lines
+// under each entry (see layouts/).
+fn listing_text(listing: &Listing, page: Option<usize>, content: &Content) -> String {
     use std::fmt::Write as _;
     let mut out = if listing.intro.trim().is_empty() {
         listing.title.clone()
@@ -1135,20 +1249,20 @@ fn listing_text(listing: &Listing, list_page: usize, content: &Content) -> Strin
     }
     let total_pages = listing.entries.len().div_ceil(PAGE_SIZE);
     // Writing to a String is infallible; discard the formatter Results.
-    if total_pages > 1 {
+    if let Some(list_page) = page.filter(|_| total_pages > 1) {
         let _ = writeln!(out, "Page {}/{total_pages}\n", list_page.saturating_add(1));
     }
-    let start = list_page.saturating_mul(PAGE_SIZE);
-    for (i, entry) in listing
-        .entries
-        .iter()
-        .skip(start)
-        .take(PAGE_SIZE)
-        .enumerate()
-    {
-        // Slot labels are 1-9 then 0 for the tenth, matching digit_offset.
-        let slot = if i == 9 { 0 } else { i.saturating_add(1) };
-        let _ = write!(out, "  {slot}. {}", entry.title);
+    let (start, count) = page.map_or((0, usize::MAX), |p| {
+        (p.saturating_mul(PAGE_SIZE), PAGE_SIZE)
+    });
+    for (i, entry) in listing.entries.iter().skip(start).take(count).enumerate() {
+        if page.is_some() {
+            // Slot labels are 1-9 then 0 for the tenth, matching digit_offset.
+            let slot = if i == 9 { 0 } else { i.saturating_add(1) };
+            let _ = write!(out, "  {slot}. {}", entry.title);
+        } else {
+            let _ = write!(out, "  - {}", entry.title);
+        }
         if let Some(date) = &entry.date {
             let _ = write!(out, "  ({date})");
         }
@@ -1333,6 +1447,8 @@ mod tests {
             decoder: crate::input::Decoder::default(),
             prompt: None,
             identity: None,
+            layout_fn: None,
+            layout: None,
             user: None,
             route_text: Text::default(),
             loaded_at: None,
@@ -1443,6 +1559,7 @@ mod tests {
             screens: Arc::new(Vec::new()),
             actions: Arc::new(Vec::new()),
             identity: Some(knows_only(linked)?),
+            layout: None,
         };
         serve_with(content(), extras).await
     }
@@ -1519,6 +1636,7 @@ mod tests {
             screens: Arc::new(Vec::new()),
             actions: Arc::new(Vec::new()),
             identity: None,
+            layout: None,
         }
     }
 
@@ -1619,6 +1737,168 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn terminal_text_finds_docs_and_listings_by_path() {
+        let c = content();
+        let about = c.terminal_text("/about").map(|t| t.to_string());
+        assert!(about.is_some_and(|t| t.contains("About me")));
+        let blog = c
+            .terminal_text("/blog")
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        assert!(
+            blog.contains("  - Post 0") && blog.contains("  - Post 11"),
+            "every entry: {blog}"
+        );
+        assert!(!blog.contains("Page 1/"), "no pages: {blog}");
+        assert!(c.terminal_text("/nope").is_none());
+    }
+
+    // A site layout that echoes what's typed, and records it in the site's
+    // state when Enter ends the session.
+    struct Echo {
+        line: crate::input::LineInput,
+        done: Arc<std::sync::Mutex<String>>,
+    }
+
+    impl super::SshLayout for Echo {
+        fn draw(&mut self, frame: &mut ratatui::Frame) {
+            let lead = ratatui::text::Span::raw(format!("$ {}", self.line.before_cursor())).width();
+            frame.render_widget(
+                ratatui::text::Line::from(format!("$ {}", self.line.text())),
+                frame.area(),
+            );
+            frame.set_cursor_position((u16::try_from(lead).unwrap_or(0), 0));
+        }
+
+        fn key(&mut self, key: crate::input::Key) -> super::Step {
+            if key == crate::input::Key::Enter {
+                if let Ok(mut done) = self.done.lock() {
+                    *done = self.line.text().to_owned();
+                }
+                return super::Step::Quit;
+            }
+            self.line.edit(key);
+            super::Step::Stay
+        }
+    }
+
+    // Through a real SSH session: the site's layout gets every key (`q` is
+    // text, not quit; arrows edit), draws a cursor, and Quit ends the session.
+    #[tokio::test]
+    async fn a_site_layout_gets_the_keys_and_can_quit() -> TestResult {
+        use russh::ChannelMsg;
+        use russh::client;
+        type Done = Arc<std::sync::Mutex<String>>;
+        let done: Done = Arc::default();
+        let extras = super::Extras {
+            state: Arc::clone(&done),
+            screens: Arc::new(Vec::new()),
+            actions: Arc::new(Vec::new()),
+            identity: None,
+            layout: Some(Arc::new(|ctx: screen::ScreenContext<Done>| {
+                let echo: Box<dyn super::SshLayout> = Box::new(Echo {
+                    line: crate::input::LineInput::new(100),
+                    done: ctx.state,
+                });
+                echo
+            })),
+        };
+        let addr = serve_with(content(), extras).await?;
+        let mut session =
+            client::connect(Arc::new(client::Config::default()), addr, Client).await?;
+        assert!(session.authenticate_none("visitor").await?.success());
+        let mut channel = session.channel_open_session().await?;
+        channel
+            .request_pty(false, "xterm", 80, 24, 0, 0, &[])
+            .await?;
+        channel.request_shell(false).await?;
+        // q, h, i, Left, !, Enter.
+        for chunk in [&b"qhi"[..], b"\x1b[D", b"!", b"\r"] {
+            channel.data_bytes(chunk.to_vec()).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut out = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                    ChannelMsg::Close | ChannelMsg::Eof => return,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "Quit ends the session");
+        assert_eq!(*done.lock().map_err(|e| e.to_string())?, "qh!i");
+        let out = String::from_utf8_lossy(&out);
+        // Quitting shows the cursor too, so look only before the goodbye.
+        let drawn = out.rsplit_once("\x1b[?25h\r\nBye.").map(|(drawn, _)| drawn);
+        assert!(
+            drawn.is_some_and(|d| d.contains("\x1b[?25h")),
+            "the layout's cursor is shown: {out:?}"
+        );
+        Ok(())
+    }
+
+    struct Idle;
+
+    impl super::SshLayout for Idle {
+        fn draw(&mut self, _: &mut ratatui::Frame) {}
+
+        fn key(&mut self, _: crate::input::Key) -> super::Step {
+            super::Step::Stay
+        }
+    }
+
+    // A key sent before the shell opens (so before the site's layout exists)
+    // mustn't drive the default UI: here, Book's nav key would load its
+    // screen.
+    #[tokio::test]
+    async fn keys_before_the_shell_dont_reach_the_default_ui() -> TestResult {
+        use russh::client;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        type Loads = Arc<AtomicUsize>;
+        let loads: Loads = Arc::default();
+        let mut site_content = content();
+        site_content.nav.push(NavLink {
+            label: "Book".to_owned(),
+            path: "/book".to_owned(),
+            target: None,
+        });
+        let extras = super::Extras {
+            state: Arc::clone(&loads),
+            screens: Arc::new(vec![(
+                "/book",
+                screen::boxed(|ctx: screen::ScreenContext<Loads>| async move {
+                    ctx.state.fetch_add(1, Ordering::Relaxed);
+                    Ok::<_, String>(Text::from("book"))
+                }),
+            )]),
+            actions: Arc::new(Vec::new()),
+            identity: None,
+            layout: Some(Arc::new(|_: screen::ScreenContext<Loads>| {
+                let idle: Box<dyn super::SshLayout> = Box::new(Idle);
+                idle
+            })),
+        };
+        let addr = serve_with(site_content, extras).await?;
+        let mut session =
+            client::connect(Arc::new(client::Config::default()), addr, Client).await?;
+        assert!(session.authenticate_none("visitor").await?.success());
+        let channel = session.channel_open_session().await?;
+        channel
+            .request_pty(false, "xterm", 80, 24, 0, 0, &[])
+            .await?;
+        // Book's key is `o` (h, a, b are taken).
+        channel.data_bytes(b"o".to_vec()).await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        channel.request_shell(false).await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(loads.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
     // Through a real SSH session (the byte-level `data` handler and its key
     // decoder): sign in by key, open Book by its nav key, press `s`, and
     // type a message containing a `q` (a letter here, not quit) and a
@@ -1663,6 +1943,7 @@ mod tests {
                 ),
             )]),
             identity: Some(knows_only::<Log>(ada.public_key())?),
+            layout: None,
         };
         let addr = serve_with(site_content, extras).await?;
 
@@ -1948,17 +2229,21 @@ mod tests {
     #[test]
     fn screen_transitions_reset_scroll_and_keep_list_page() {
         let mut app = App::new(0);
-        app.scroll = 4;
+        app.view.scroll = 4;
         app.list_page = 3;
         app.open(Target::Listing(1));
         assert!(matches!(app.screen, Screen::Listing(1)));
-        assert_eq!((app.scroll, app.list_page), (0, 0), "listing entered fresh");
+        assert_eq!(
+            (app.view.scroll, app.list_page),
+            (0, 0),
+            "listing entered fresh"
+        );
 
         app.list_page = 1;
-        app.scroll = 2;
+        app.view.scroll = 2;
         app.open(Target::Doc(3));
         assert!(matches!(app.screen, Screen::Doc(3)));
-        assert_eq!(app.scroll, 0);
+        assert_eq!(app.view.scroll, 0);
         app.back_to_listing(1);
         assert_eq!(app.list_page, 1, "back keeps the page we came from");
 
@@ -1985,18 +2270,18 @@ mod tests {
         assert_eq!(app.list_page, 0, "no page before the first");
 
         // Paging starts the new page at its top.
-        app.scroll = 5;
+        app.view.scroll = 5;
         app.next_list_page(12);
-        assert_eq!((app.list_page, app.scroll), (1, 0));
-        app.scroll = 5;
+        assert_eq!((app.list_page, app.view.scroll), (1, 0));
+        app.view.scroll = 5;
         app.prev_list_page();
-        assert_eq!((app.list_page, app.scroll), (0, 0));
+        assert_eq!((app.list_page, app.view.scroll), (0, 0));
     }
 
     #[test]
     fn listing_empty_state() {
         let empty = listing(0, None);
-        let body = listing_text(&empty, 0, &content());
+        let body = listing_text(&empty, Some(0), &content());
         assert!(body.contains("Nothing here yet"), "empty body message");
         assert!(!body.contains("Page 1"), "no page counter when empty");
         assert_eq!(
@@ -2010,7 +2295,7 @@ mod tests {
     #[test]
     fn listing_numbers_current_page() {
         let l = listing(12, None);
-        let page0 = listing_text(&l, 0, &content());
+        let page0 = listing_text(&l, Some(0), &content());
         assert!(page0.starts_with("Blog"), "titled when there's no intro");
         assert!(page0.contains("Page 1/2"), "header shows position");
         assert!(
@@ -2020,7 +2305,7 @@ mod tests {
         assert!(page0.contains("0. Post 9"), "tenth slot is 0");
         assert!(!page0.contains("Post 10"), "page 1 stops at ten entries");
 
-        let page1 = listing_text(&l, 1, &content());
+        let page1 = listing_text(&l, Some(1), &content());
         assert!(page1.contains("Page 2/2"));
         assert!(
             page1.contains("1. Post 10"),
@@ -2031,14 +2316,14 @@ mod tests {
     #[test]
     fn scroll_clamps_to_content() {
         let mut app = App::new(0);
-        app.content_h = 10;
-        app.content_lines = 15; // max scroll = 5
-        app.scroll_down(10);
-        assert_eq!(app.scroll, 5, "clamped to content, not past the end");
-        app.scroll_up(2);
-        assert_eq!(app.scroll, 3);
-        app.scroll_up(99);
-        assert_eq!(app.scroll, 0, "clamped at the top");
+        app.view.height = 10;
+        app.view.lines = 15; // max scroll = 5
+        app.view.scroll_down(10);
+        assert_eq!(app.view.scroll, 5, "clamped to content, not past the end");
+        app.view.scroll_up(2);
+        assert_eq!(app.view.scroll, 3);
+        app.view.scroll_up(99);
+        assert_eq!(app.view.scroll, 0, "clamped at the top");
     }
 
     // Text content, one string per line (styles dropped).

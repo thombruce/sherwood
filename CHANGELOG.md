@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Site::ssh_layout(f)`: replace the SSH frontend's layout. `f` gets a
+  `ScreenContext` when a session's shell opens and returns a
+  `tui::SshLayout`, which draws the whole screen (`draw`) and gets every
+  key (`key`, returning `Step::Stay` or `Step::Quit`). The engine keeps SSH,
+  sign-in, sizing and output; Ctrl-C and Ctrl-D still quit.
+- `sherwood::tui`, building blocks for one: `Key` (now public, and
+  `#[non_exhaustive]`; Tab, Home, End and Delete are now decoded),
+  `LineInput` (now public, with a cursor: Left/Right/Home/End move it,
+  Delete removes at it, `before_cursor()` places the terminal cursor,
+  `take()` empties the line), and `PageView` (a page of text, wrapped and
+  scrolled within its text; the default layout's page body is now one).
+- `Site`'s builder methods have rustdoc (they had plain comments).
+- `Content::terminal_text(path)`: a page's terminal rendering by path.
+
 ## [0.10.1] - 2026-12-27
 
 ### Changed

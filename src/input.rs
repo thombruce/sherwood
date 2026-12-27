@@ -5,29 +5,44 @@
 //! one place.
 
 /// A key, decoded from the bytes a terminal sends.
+///
+/// Other control keys and unrecognised sequences are dropped before they get
+/// here. More keys may be added, so a `match` needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Key {
     /// A printable character (never a control character).
     Char(char),
+    /// Return or Enter (CR or LF).
     Enter,
+    /// Backspace (DEL or BS).
     Backspace,
+    /// Delete: the character at the cursor.
+    Delete,
+    /// Tab.
+    Tab,
     /// A lone Escape, not the start of an arrow or other sequence.
     Esc,
     /// Alt (Meta) with a printable ASCII key: Escape then the key, as
-    /// terminals send it (readline habits like Alt-b). Ignored for now, so it
-    /// can't be read as Escape plus a command.
+    /// terminals send it (readline habits like Alt-b). The default layout
+    /// ignores it, so it can't be read as Escape plus a command.
     Alt(char),
+    /// The arrow keys.
     Up,
     Down,
     Left,
     Right,
+    /// Home and End.
+    Home,
+    End,
+    /// Page Up and Page Down (absent on many laptop keyboards).
     PageUp,
     PageDown,
+    /// Ctrl-C and Ctrl-D: always quit, so they never reach a site's layout.
     CtrlC,
     CtrlD,
+    /// Ctrl-U: clears a `LineInput`.
     CtrlU,
-    /// Anything else (other control keys, unrecognised sequences): ignored.
-    Other,
 }
 
 const ESC: u8 = 0x1b;
@@ -62,24 +77,23 @@ impl Decoder {
                     };
                     decoded
                 }
-                b'\r' | b'\n' => (Key::Enter, 1),
-                0x7f | 0x08 => (Key::Backspace, 1),
-                0x03 => (Key::CtrlC, 1),
-                0x04 => (Key::CtrlD, 1),
-                0x15 => (Key::CtrlU, 1),
-                0x00..=0x1f => (Key::Other, 1),
+                b'\r' | b'\n' => (Some(Key::Enter), 1),
+                0x7f | 0x08 => (Some(Key::Backspace), 1),
+                b'\t' => (Some(Key::Tab), 1),
+                0x03 => (Some(Key::CtrlC), 1),
+                0x04 => (Some(Key::CtrlD), 1),
+                0x15 => (Some(Key::CtrlU), 1),
+                0x00..=0x1f => (None, 1),
                 _ => match text(rest) {
-                    Text::Char(c, used) => (Key::Char(c), used),
-                    Text::Invalid(used) => (Key::Other, used),
+                    Text::Char(c, used) => (Some(Key::Char(c)), used),
+                    Text::Invalid(used) => (None, used),
                     Text::Incomplete => {
                         self.pending = rest.to_vec();
                         break;
                     }
                 },
             };
-            if key != Key::Other {
-                keys.push(key);
-            }
+            keys.extend(key);
             i = i.saturating_add(used.max(1));
         }
         keys
@@ -87,10 +101,10 @@ impl Decoder {
 }
 
 // An escape sequence at the start of `bytes` (which begins with ESC) and its
-// length, or None if it's cut off by the end of the chunk. A lone ESC at the
-// very end is a key in its own right: terminals send a sequence in one write,
-// so a trailing ESC is the Escape key.
-fn escape(bytes: &[u8]) -> Option<(Key, usize)> {
+// length, or None if it's cut off by the end of the chunk; its key is None if
+// it's one to ignore. A lone ESC at the very end is a key in its own right:
+// terminals send a sequence in one write, so a trailing ESC is the Escape key.
+fn escape(bytes: &[u8]) -> Option<(Option<Key>, usize)> {
     match bytes.get(1) {
         // CSI: ESC [ params/intermediates (0x20..=0x3f) final (0x40..=0x7e).
         Some(b'[') => {
@@ -99,40 +113,46 @@ fn escape(bytes: &[u8]) -> Option<(Key, usize)> {
                 end = end.saturating_add(1);
                 // Too long to be a key: drop what's been read.
                 if end >= MAX_SEQUENCE {
-                    return Some((Key::Other, end));
+                    return Some((None, end));
                 }
             }
             let params = bytes.get(2..end).unwrap_or_default();
             let key = match (params, *bytes.get(end)?) {
-                (b"", b'A') => Key::Up,
-                (b"", b'B') => Key::Down,
-                (b"", b'C') => Key::Right,
-                (b"", b'D') => Key::Left,
-                (b"5", b'~') => Key::PageUp,
-                (b"6", b'~') => Key::PageDown,
-                (_, 0x40..=0x7e) => Key::Other,
+                (b"", b'A') => Some(Key::Up),
+                (b"", b'B') => Some(Key::Down),
+                (b"", b'C') => Some(Key::Right),
+                (b"", b'D') => Some(Key::Left),
+                // Terminals disagree on Home and End; these are the common ones.
+                (b"" | b"1", b'H') | (b"1" | b"7", b'~') => Some(Key::Home),
+                (b"" | b"1", b'F') | (b"4" | b"8", b'~') => Some(Key::End),
+                (b"3", b'~') => Some(Key::Delete),
+                (b"5", b'~') => Some(Key::PageUp),
+                (b"6", b'~') => Some(Key::PageDown),
+                (_, 0x40..=0x7e) => None,
                 // Not a final byte (a control key, say): the sequence ends
                 // here, and that byte is read as a key of its own.
-                _ => return Some((Key::Other, end)),
+                _ => return Some((None, end)),
             };
             Some((key, end.saturating_add(1)))
         }
         // SS3: ESC O x (arrows in some terminals' application mode).
         Some(b'O') => {
             let key = match *bytes.get(2)? {
-                b'A' => Key::Up,
-                b'B' => Key::Down,
-                b'C' => Key::Right,
-                b'D' => Key::Left,
-                _ => Key::Other,
+                b'A' => Some(Key::Up),
+                b'B' => Some(Key::Down),
+                b'C' => Some(Key::Right),
+                b'D' => Some(Key::Left),
+                b'H' => Some(Key::Home),
+                b'F' => Some(Key::End),
+                _ => None,
             };
             Some((key, 3))
         }
         // Alt with a printable key, or Alt-Backspace: one key, not two.
-        Some(&b @ 0x20..=0x7e) => Some((Key::Alt(char::from(b)), 2)),
-        Some(0x7f) => Some((Key::Other, 2)),
+        Some(&b @ 0x20..=0x7e) => Some((Some(Key::Alt(char::from(b))), 2)),
+        Some(0x7f) => Some((None, 2)),
         // ESC alone, or then another control byte: the Escape key (then that).
-        _ => Some((Key::Esc, 1)),
+        _ => Some((Some(Key::Esc), 1)),
     }
 }
 
@@ -162,41 +182,97 @@ fn text(bytes: &[u8]) -> Text {
         .map_or(Text::Invalid(1), |c| Text::Char(c, c.len_utf8()))
 }
 
-/// A one-line text field: what's been typed, up to a cap, never containing
-/// control characters (so nothing typed or pasted can carry an escape
-/// sequence on to the site).
+/// A one-line text field, with a cursor that Left and Right move.
+///
+/// What's typed is capped and never contains control characters, so nothing
+/// typed or pasted can carry an escape sequence on to the site.
+#[derive(Debug)]
 pub struct LineInput {
     text: String,
     max_chars: usize,
+    // The cursor, in characters from the start.
+    cursor: usize,
 }
 
 impl LineInput {
+    /// An empty line holding at most `max_chars` characters.
+    #[must_use]
     pub const fn new(max_chars: usize) -> Self {
         Self {
             text: String::new(),
             max_chars,
+            cursor: 0,
         }
     }
 
+    /// What's been typed.
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Apply an editing key. Returns whether the text changed.
+    /// What's before the cursor: measure it to place the terminal's cursor.
+    #[must_use]
+    pub fn before_cursor(&self) -> &str {
+        self.text.get(..self.byte(self.cursor)).unwrap_or_default()
+    }
+
+    /// Take what's been typed, leaving the line empty (after Enter, say).
+    pub fn take(&mut self) -> String {
+        self.cursor = 0;
+        std::mem::take(&mut self.text)
+    }
+
+    /// Apply an editing key: a character, Backspace, Delete, Ctrl-U (clear),
+    /// Left, Right, Home or End. Returns whether the line or its cursor
+    /// changed.
     pub fn edit(&mut self, key: Key) -> bool {
         match key {
             Key::Char(c) if accepted(c) && self.text.chars().count() < self.max_chars => {
-                self.text.push(c);
+                self.text.insert(self.byte(self.cursor), c);
+                self.cursor = self.cursor.saturating_add(1);
                 true
             }
-            Key::Backspace => self.text.pop().is_some(),
+            Key::Backspace if self.cursor > 0 => {
+                self.cursor = self.cursor.saturating_sub(1);
+                self.text.remove(self.byte(self.cursor));
+                true
+            }
             Key::CtrlU => {
                 let had = !self.text.is_empty();
-                self.text.clear();
+                self.take();
                 had
+            }
+            Key::Left if self.cursor > 0 => {
+                self.cursor = self.cursor.saturating_sub(1);
+                true
+            }
+            Key::Right if self.cursor < self.text.chars().count() => {
+                self.cursor = self.cursor.saturating_add(1);
+                true
+            }
+            Key::Delete if self.cursor < self.text.chars().count() => {
+                self.text.remove(self.byte(self.cursor));
+                true
+            }
+            Key::Home if self.cursor > 0 => {
+                self.cursor = 0;
+                true
+            }
+            Key::End if self.cursor < self.text.chars().count() => {
+                self.cursor = self.text.chars().count();
+                true
             }
             _ => false,
         }
+    }
+
+    // The byte offset of the `chars`th character (the end if past it).
+    fn byte(&self, chars: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(chars)
+            .map_or(self.text.len(), |(i, _)| i)
     }
 }
 
@@ -254,6 +330,22 @@ mod tests {
                 Key::PageUp,
                 Key::PageDown,
                 Key::Up
+            ]
+        );
+        // Home and End as different terminals send them; Delete; Tab.
+        assert_eq!(
+            decode(&[b"\x1b[H\x1b[1~\x1b[7~\x1bOH\x1b[F\x1b[4~\x1b[8~\x1bOF\x1b[3~\t"]),
+            [
+                Key::Home,
+                Key::Home,
+                Key::Home,
+                Key::Home,
+                Key::End,
+                Key::End,
+                Key::End,
+                Key::End,
+                Key::Delete,
+                Key::Tab
             ]
         );
         // Unknown sequences are consumed whole, never leaking letters.
@@ -322,5 +414,38 @@ mod tests {
         assert!(line.edit(Key::CtrlU));
         assert_eq!(line.text(), "");
         assert!(!line.edit(Key::Backspace));
+    }
+
+    #[test]
+    fn the_cursor_moves_and_edits_mid_line() {
+        let mut line = LineInput::new(20);
+        for c in "cd blg".chars() {
+            line.edit(Key::Char(c));
+        }
+        assert!(line.edit(Key::Left));
+        assert!(line.edit(Key::Left));
+        assert_eq!(line.before_cursor(), "cd b");
+        line.edit(Key::Char('é'));
+        assert_eq!(line.text(), "cd bélg", "typed at the cursor");
+        assert!(line.edit(Key::Backspace));
+        line.edit(Key::Char('l'));
+        line.edit(Key::Backspace);
+        line.edit(Key::Char('o'));
+        line.edit(Key::Right);
+        assert_eq!(line.text(), "cd bolg");
+        assert_eq!(line.before_cursor(), "cd bol");
+        assert!(line.edit(Key::Right));
+        assert!(!line.edit(Key::Right), "stops at the end");
+        assert!(line.edit(Key::Home));
+        assert!(line.edit(Key::Delete));
+        assert_eq!((line.text(), line.before_cursor()), ("d bolg", ""));
+        assert!(line.edit(Key::End));
+        assert!(!line.edit(Key::Delete), "nothing after the cursor");
+        line.edit(Key::Home);
+        line.edit(Key::Char('c'));
+        line.edit(Key::End);
+        assert_eq!(line.take(), "cd bolg");
+        assert_eq!((line.text(), line.before_cursor()), ("", ""));
+        assert!(!line.edit(Key::Left), "stops at the start");
     }
 }

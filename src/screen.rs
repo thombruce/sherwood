@@ -10,8 +10,9 @@ use ratatui::text::Text;
 
 use crate::content::Content;
 
-/// What a route's terminal screen (and its actions) are given when opened,
-/// refreshed or used.
+/// What the site's SSH code is given: a route's terminal screen and its
+/// actions when opened, refreshed or used, and `Site::ssh_layout`'s factory
+/// when a session's shell opens.
 #[non_exhaustive]
 pub struct ScreenContext<S = ()> {
     /// The site's state (`Site::with_state`), as HTTP routes get it.

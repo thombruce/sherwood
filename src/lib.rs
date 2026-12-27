@@ -60,6 +60,12 @@ pub use layouts::{DocLayout, IndexLayout};
 pub use routes::SiteContent;
 pub use screen::{Action, Outcome, ScreenContext};
 pub use view::page;
+
+/// Building blocks for a site's own SSH layout (`Site::ssh_layout`).
+pub mod tui {
+    pub use crate::input::{Key, LineInput};
+    pub use crate::ssh::{PageView, SshLayout, Step};
+}
 // Layouts build terminal text from ratatui types; re-exported so a site uses
 // the engine's exact (pinned) version.
 pub use ratatui;
@@ -162,6 +168,8 @@ pub struct Site<S = ()> {
     identity: Option<identity::IdentityFn<S>>,
     // The per-request part of every page's nav, from `frame`.
     frame: Option<frame::FrameFn<S>>,
+    // A site's own SSH layout, from `ssh_layout`.
+    ssh_layout: Option<ssh::LayoutFn<S>>,
     layers: Vec<routes::Wrap>,
     layouts: Layouts,
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
@@ -178,10 +186,10 @@ impl Site {
 }
 
 impl<S: Clone + Send + Sync + 'static> Site<S> {
-    // A site with its own state (a database pool, config, clients): the
-    // router's state, so handlers take `State<S>` (or a `FromRef` part of
-    // it), and screens, actions and the SSH lookup get it too. Cloned per
-    // request, so keep it cheap to clone: pools and `Arc`s.
+    /// A site with its own state (a database pool, config, clients): the
+    /// router's state, so handlers take `State<S>` (or a `FromRef` part of
+    /// it), and screens, actions and the SSH lookup get it too. Cloned per
+    /// request, so keep it cheap to clone: pools and `Arc`s.
     #[must_use]
     pub fn with_state(content: &'static Dir<'static>, state: S) -> Self {
         Self {
@@ -194,6 +202,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             actions: Vec::new(),
             identity: None,
             frame: None,
+            ssh_layout: None,
             layers: Vec::new(),
             layouts: Layouts::default(),
             trusted_proxy_header: None,
@@ -201,32 +210,32 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         }
     }
 
-    // Register a dynamic route: ordinary axum handlers, which take
-    // `State<S>` for the site's state and `SiteContent` to render a page.
-    // Registered routes win: content at the same path is skipped with a
-    // warning.
+    /// Register a dynamic route: ordinary axum handlers, which take
+    /// `State<S>` for the site's state and `SiteContent` to render a page.
+    /// Registered routes win: content at the same path is skipped with a
+    /// warning.
     #[must_use]
     pub fn route(mut self, path: &'static str, route: MethodRouter<S>) -> Self {
         self.routes.push((path, route));
         self
     }
 
-    // Add a registered route to the nav under `label`, sorted by `order`
-    // among content's `nav`/`order` entries. Over SSH it gets a key only if
-    // the route has a `screen`; `path` must be registered with `route`, or
-    // `load` fails.
+    /// Add a registered route to the nav under `label`, sorted by `order`
+    /// among content's `nav`/`order` entries. Over SSH it gets a key only if
+    /// the route has a `screen`; `path` must be registered with `route`, or
+    /// `load` fails.
     #[must_use]
     pub fn nav(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
         self.nav.push((path, label, order));
         self
     }
 
-    // Give a registered route a terminal version, so it opens over SSH: its
-    // nav entry (`nav`) gets a key, and the screen shows the text `screen`
-    // returns, loaded when opened and reloaded with `r`. `screen` may capture
-    // the site's state via `ctx.state`. On an error (or after 10s) the
-    // session logs it and shows a message instead. `path` must be registered
-    // with `route` and given one screen, or `load` fails.
+    /// Give a registered route a terminal version, so it opens over SSH: its
+    /// nav entry (`nav`) gets a key, and the screen shows the text `screen`
+    /// returns, loaded when opened and reloaded with `r`. `screen` may capture
+    /// the site's state via `ctx.state`. On an error (or after 10s) the
+    /// session logs it and shows a message instead. `path` must be registered
+    /// with `route` and given one screen, or `load` fails.
     #[must_use]
     pub fn screen<F, Fut, E>(mut self, path: &'static str, screen: F) -> Self
     where
@@ -238,16 +247,16 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    // Let visitors act from a route's terminal screen: `action`'s key, shown
-    // in the screen's footer, opens a one-line prompt, and Enter sends the
-    // typed text to `act` with the screen's context (including the visitor,
-    // if recognised). `Outcome::Done` closes the prompt and reloads the
-    // screen; `Outcome::Rejected` shows its message and keeps the text. An
-    // error or a 10s timeout is logged and the visitor asked to try again.
-    // Input reaching `act` is one line of at most 1000 characters, with no
-    // control characters. `path` must have a `screen`, and the key must be
-    // free there (not q, r, h, b or space, nor another action's), or `load`
-    // fails. Over SSH only: the web keeps its own forms.
+    /// Let visitors act from a route's terminal screen: `action`'s key, shown
+    /// in the screen's footer, opens a one-line prompt, and Enter sends the
+    /// typed text to `act` with the screen's context (including the visitor,
+    /// if recognised). `Outcome::Done` closes the prompt and reloads the
+    /// screen; `Outcome::Rejected` shows its message and keeps the text. An
+    /// error or a 10s timeout is logged and the visitor asked to try again.
+    /// Input reaching `act` is one line of at most 1000 characters, with no
+    /// control characters. `path` must have a `screen`, and the key must be
+    /// free there (not q, r, h, b or space, nor another action's), or `load`
+    /// fails. Over SSH only: the web keeps its own forms.
     #[must_use]
     pub fn action<F, Fut, E>(mut self, path: &'static str, action: Action, act: F) -> Self
     where
@@ -259,13 +268,13 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    // Recognise SSH visitors by their key: `identify` gets the key a visitor
-    // proved they hold and returns the name the site knows them by, or None.
-    // Screens see it as `ScreenContext::user`. Without this, SSH is anonymous
-    // as before; with it, clients offer their keys, an unlinked one is
-    // passed over, and a visitor with no linked key is still let in,
-    // anonymously. A failed or slow (2s) lookup is logged and treated as
-    // anonymous. Calling this again replaces the lookup.
+    /// Recognise SSH visitors by their key: `identify` gets the key a visitor
+    /// proved they hold and returns the name the site knows them by, or None.
+    /// Screens see it as `ScreenContext::user`. Without this, SSH is anonymous
+    /// as before; with it, clients offer their keys, an unlinked one is
+    /// passed over, and a visitor with no linked key is still let in,
+    /// anonymously. A failed or slow (2s) lookup is logged and treated as
+    /// anonymous. Calling this again replaces the lookup.
     #[must_use]
     pub fn ssh_identity<F, Fut, E>(mut self, identify: F) -> Self
     where
@@ -277,18 +286,18 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    // Add a per-request part to every page's nav, after the content's links:
-    // "Signed in as ada · Log out", say. `frame` gets a `FrameRequest` (the
-    // site's state, the path, and request extensions such as axum-login's
-    // `AuthSession`) and returns markup, or None for nothing. It runs for
-    // every page: content pages (spliced into their startup rendering), the
-    // 404, and handlers' `page()` (through `SiteContent`), and again each time
-    // `SiteContent` is extracted, so keep it cheap. Middleware extracting
-    // `SiteContent` sees only what layers outside it have set (a middleware
-    // outside the auth layer sees no visitor). A hook that panics, or waits
-    // over 2s, is logged and left out (blocking code can't be timed out: use
-    // async I/O). Not in static exports. Calling this again replaces the
-    // hook.
+    /// Add a per-request part to every page's nav, after the content's links:
+    /// "Signed in as ada · Log out", say. `frame` gets a `FrameRequest` (the
+    /// site's state, the path, and request extensions such as axum-login's
+    /// `AuthSession`) and returns markup, or None for nothing. It runs for
+    /// every page: content pages (spliced into their startup rendering), the
+    /// 404, and handlers' `page()` (through `SiteContent`), and again each time
+    /// `SiteContent` is extracted, so keep it cheap. Middleware extracting
+    /// `SiteContent` sees only what layers outside it have set (a middleware
+    /// outside the auth layer sees no visitor). A hook that panics, or waits
+    /// over 2s, is logged and left out (blocking code can't be timed out: use
+    /// async I/O). Not in static exports. Calling this again replaces the
+    /// hook.
     #[must_use]
     pub fn frame<F, Fut>(mut self, frame: F) -> Self
     where
@@ -299,12 +308,32 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    // Limit a registered route's form posts (and other unsafe methods) to
-    // `per_minute` a minute per client, sustained, after a burst of as many:
-    // tighter than the site-wide `$RATE_LIMIT`, for routes like a login form.
-    // Reads stay under the site-wide limit. Applies with `$RATE_LIMIT` off
-    // too, to public addresses only. `path` must be registered with `route`
-    // and `per_minute` at least 1, or `load` fails.
+    /// Replace the SSH frontend's layout: `layout` gets a `ScreenContext`
+    /// (the site's state, its content, who's visiting) when a session's shell
+    /// opens, and returns the site's `tui::SshLayout`, which draws the whole
+    /// screen and gets every key. Build it from the `tui` components and
+    /// `Content::terminal_text`. The default layout's screens and actions
+    /// (`screen`, `action`) aren't shown by a site's own. Calling this again
+    /// replaces the layout.
+    #[must_use]
+    pub fn ssh_layout<F, L>(mut self, layout: F) -> Self
+    where
+        F: Fn(ScreenContext<S>) -> L + Send + Sync + 'static,
+        L: tui::SshLayout + 'static,
+    {
+        self.ssh_layout = Some(Arc::new(move |ctx| {
+            let boxed: Box<dyn tui::SshLayout> = Box::new(layout(ctx));
+            boxed
+        }));
+        self
+    }
+
+    /// Limit a registered route's form posts (and other unsafe methods) to
+    /// `per_minute` a minute per client, sustained, after a burst of as many:
+    /// tighter than the site-wide `$RATE_LIMIT`, for routes like a login form.
+    /// Reads stay under the site-wide limit. Applies with `$RATE_LIMIT` off
+    /// too, to public addresses only. `path` must be registered with `route`
+    /// and `per_minute` at least 1, or `load` fails.
     #[must_use]
     pub fn rate_limit(mut self, path: &'static str, per_minute: u32) -> Self {
         let limiter = NonZeroU32::new(per_minute).map(rate_limit::limiter);
@@ -312,9 +341,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    // Apply a tower layer (sessions, auth, compression) to every
-    // HTTP route, content pages included. Later calls wrap earlier ones.
-    // HTTP only: SSH and `export` don't pass through it.
+    /// Apply a tower layer (sessions, auth, compression) to every
+    /// HTTP route, content pages included. Later calls wrap earlier ones.
+    /// HTTP only: SSH and `export` don't pass through it.
     #[must_use]
     pub fn layer<L>(mut self, layer: L) -> Self
     where
@@ -329,14 +358,14 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    // Register a doc layout; one named like a built-in replaces it.
+    /// Register a doc layout; one named like a built-in replaces it.
     #[must_use]
     pub fn layout(mut self, layout: DocLayout) -> Self {
         self.layouts.add_doc(layout);
         self
     }
 
-    // Register a listing layout; one named like a built-in replaces it.
+    /// Register a listing layout; one named like a built-in replaces it.
     #[must_use]
     pub fn index_layout(mut self, layout: IndexLayout) -> Self {
         self.layouts.add_index(layout);
@@ -467,6 +496,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let identity = self.identity.clone();
         let actions = Arc::new(self.actions.clone());
         let state = self.state.clone();
+        let layout = self.ssh_layout.clone();
         tokio::spawn(async move {
             let host_key = config.ssh_host_key.as_deref();
             let extras = ssh::Extras {
@@ -474,6 +504,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 screens,
                 actions,
                 identity,
+                layout,
             };
             if let Err(err) = ssh::serve(ssh_addr, host_key, content, extras).await {
                 tracing::error!("ssh server error: {err}");

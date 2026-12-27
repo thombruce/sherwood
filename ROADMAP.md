@@ -229,7 +229,9 @@ things, not to ship them. Three layers, each built on the one below:
    visitors). Multi-field forms (Tab between fields, multi-line text) would
    follow on the same pieces, when a site needs them.
 3. **Site-owned SSH layouts.** Designed below ("SSH layouts"), against
-   its first real consumer, thombruce.com's virtual terminal.
+   its first real consumer, thombruce.com's virtual terminal. Engine side
+   done: `Site::ssh_layout`, `sherwood::tui` (`Key`, `LineInput`,
+   `PageView`, `SshLayout`, `Step`) and `Content::terminal_text`.
 
 The shared groundwork is in place for all three: `input.rs` decodes bytes to
 keys (UTF-8 and escape sequences carried across packets, control characters
@@ -292,10 +294,15 @@ of `cd` paths is a cheap extra, since every path is known.
   commitment, so it's decided by the consumer, not guessed.
 - Release: additive, so 0.10.x, unless rebuilding the default layout forces
   a break (then 0.11).
-- Order: Sherwood first (the hook, the components made public, the default
-  rebuilt on them with no visible change), then the terminal in
-  thombruce.com, feeding back what the engine is missing. The guestbook
-  keeps the default layout with its screens and actions.
+- Order: Sherwood first, then the terminal in thombruce.com, feeding back
+  what the engine is missing. The guestbook keeps the default layout with
+  its screens and actions. **Done on the engine side, narrower than
+  planned:** only what the terminal needs is public; the default layout
+  shares `PageView` (its page body) but its nav footer, listing pagination,
+  screen loader and action prompt stay internal until a site's layout
+  wants them, rather than committing to API nobody uses yet. `key` is
+  synchronous: the terminal's commands read loaded content; an async step
+  (a database lookup from a key) waits for a layout that needs it.
 
 ## Decisions
 
