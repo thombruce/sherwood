@@ -13,7 +13,7 @@ function leaveToBrowser(url, target) {
   return (
     resolved.origin !== location.origin ||
     resolved.pathname.startsWith("/assets/") ||
-    (target !== "" && target !== "_self")
+    (target !== "" && target.toLowerCase() !== "_self")
   );
 }
 
@@ -26,20 +26,28 @@ document.addEventListener("htmx:beforeProcessNode", (event) => {
     const href = elt.getAttribute("href");
     exempt = href !== null && (elt.hasAttribute("download") || leaveToBrowser(href, elt.target));
   } else if (elt instanceof HTMLFormElement) {
+    // Attributes, not properties: a field named `action` or `target`
+    // shadows the form's property.
     const action = elt.getAttribute("action");
-    exempt = leaveToBrowser(action === null ? location.href : action, elt.target);
+    exempt = leaveToBrowser(action ?? location.href, elt.getAttribute("target") ?? "");
   }
   if (exempt) elt.setAttribute("hx-boost", "false");
 });
 
-// A submit button can send its form elsewhere (`formaction`, `formtarget`).
+// A submit button can send its form elsewhere (`formaction`, `formtarget`),
+// or close its <dialog> (`formmethod="dialog"`, which htmx would swallow).
 // htmx listens on the form, so stopping the event on its way there leaves
-// the submit to the browser.
+// the submit to the browser. The site's own submit listeners on the form
+// or document don't see these submits either.
 document.addEventListener(
   "submit",
   (event) => {
     const button = event.submitter;
     if (!button) return;
+    if (button.getAttribute("formmethod")?.toLowerCase() === "dialog") {
+      event.stopPropagation();
+      return;
+    }
     const action = button.getAttribute("formaction");
     const target = button.getAttribute("formtarget");
     if (action === null && target === null) return;
