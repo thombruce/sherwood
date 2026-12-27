@@ -5,11 +5,9 @@ order: 1
 ---
 # Getting started
 
-Sherwood is pre-release and consumed from GitHub by tag; it isn't on crates.io yet.
-
 ```toml
 [dependencies]
-sherwood = { git = "https://github.com/thombruce/sherwood", tag = "v0.10.0-alpha.11" }
+sherwood = "0.10"
 include_dir = "0.7"
 tokio = { version = "1", features = ["full"] }
 ```

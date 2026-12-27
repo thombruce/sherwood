@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
+The first 0.10 release on crates.io, succeeding the Sailfish-based static
+site generator of 0.9 (a clean break; see the alphas below for everything
+since). Depend on it as `sherwood = "0.10"`.
+
 ### Added
 
 - A Testing page in the guide: `load`, `router` and `oneshot`, test state,
