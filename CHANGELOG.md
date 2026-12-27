@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A Testing page in the guide: `load`, `router` and `oneshot`, test state,
+  sessions, rate limits with `MockConnectInfo`, `SiteContent::new`, and
+  testing screens and hooks through plain functions.
+
 ## [0.10.0-alpha.11] - 2026-12-26
 
 ### Added

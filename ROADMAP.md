@@ -380,9 +380,8 @@ answer. What bears on it:
   lock the API. But each break costs every site a migration, and today there
   are only two, both ours: changes are cheapest now.
 - **Docs.** sherwood.thombruce.com is current (the stale 0.9 docs are
-  replaced). The guide covers every `Site` builder method and `serve`/
-  `export`; `load` and `router`, used for testing a site, are only in the
-  code's comments, worth a short "Testing" page before publishing.
+  replaced). The guide covers every `Site` builder method, `serve`/
+  `export`, and testing a site (`load`, `router`, `SiteContent::new`,
+  `MockConnectInfo` for rate limits).
 
-Recommendation: with both settled, write the short "Testing" guide page
-(`load`, `router`, `SiteContent::new`), then publish 0.10.0.
+Recommendation: publish 0.10.0.
