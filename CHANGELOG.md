@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **May refuse posts that worked before.** Every registered route now
+  refuses a browser's cross-origin form post
+  (and other unsafe methods) with a 403: `Sec-Fetch-Site` other than
+  `same-origin` or `none`, else an `Origin` that isn't the `Host`.
+  Requests with neither header (not a browser) and reads pass. Checked
+  before a route's rate limit, so forged posts don't spend a visitor's
+  quota. Moved from the guestbook. A site whose routes take posts from
+  other origins' pages (an API with CORS, a sign-in provider's
+  `form_post` callback, a payment return page) opts them out with
+  `Site::allow_cross_origin`. Hence 0.11 rather than 0.10.x.
+- The `www` redirect and the cross-origin check read the host from the
+  request's authority when there's no `Host` header (HTTP/2).
+
 ### Added
+
+- `Site::allow_cross_origin(path)`: exempt a registered route from
+  cross-origin protection (an API called from other origins, with CORS).
 
 - `Site::assets(&DIR)`: serve a site's own embedded files (JS, CSS,
   images, fonts) under `/assets/`, fingerprinted like `/style.css`:

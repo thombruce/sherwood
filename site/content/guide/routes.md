@@ -141,6 +141,20 @@ Site::new(&CONTENT)
 
 It applies to the route's form posts and other unsafe methods; reading the page stays under the site-wide limit. So take attempts by POST: a route that checks a code or token on GET (say, `?token=` in a link) gets no tighter limit. A client over it gets `429 Too Many Requests` with a `Retry-After`. Like the site-wide limit, it counts public addresses only, so behind a proxy it needs `$TRUSTED_PROXY_HEADER`. The path must be a registered route given one limit of at least 1, or the site fails to load.
 
+## Cross-origin posts
+
+Every registered route refuses a browser's form post (or other unsafe method) from another site's page with `403 Forbidden`, so a page elsewhere can't submit your forms with a visitor's cookies (cross-site request forgery). Browsers label each request with `Sec-Fetch-Site`, or on older ones `Origin`, and a page can't forge either. A request with neither isn't from a browser (a webhook, `curl`), so it carries no visitor's cookies and passes. Subdomains count as other sites. Reads are never refused.
+
+Some routes take posts from other sites on purpose, and opt out: an API called from other origins (with CORS), a sign-in provider posting back to your callback (Sign in with Apple, or any provider using `response_mode=form_post`), a payment provider's or 3-D Secure return page.
+
+```rust
+Site::new(&CONTENT)
+    .route("/api/subscribe", post(subscribe))
+    .allow_cross_origin("/api/subscribe")
+```
+
+The check comes before a route's rate limit, so a forged post doesn't spend the visitor's quota. It sits on registered routes, so middleware of your own (`Site::layer`) that answers a post itself, before routing, isn't covered: check there, or handle the post in a route. The path must be a registered route, or the site fails to load.
+
 ## htmx
 
 `Site::htmx()` makes forms and links feel like an app's without changing them: htmx (served by the engine at `/htmx.js`) fetches each link and form and swaps in the new page's body, so nothing reloads. Pages work the same without JavaScript.

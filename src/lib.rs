@@ -41,6 +41,7 @@ use tracing_subscriber::filter::LevelFilter;
 mod assets;
 mod client_ip;
 pub mod content;
+mod cross_origin;
 mod frame;
 mod htmx;
 mod identity;
@@ -162,6 +163,8 @@ pub struct Site<S = ()> {
     // Per-route limits from `rate_limit`; None for a quota of 0 (refused at
     // load).
     route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
+    // Routes exempt from cross-origin protection, from `allow_cross_origin`.
+    cross_origin_allowed: Vec<&'static str>,
     // Terminal versions of registered routes, from `screen`.
     screens: Vec<(&'static str, screen::ScreenFn<S>)>,
     // What visitors can do from screens, from `action`.
@@ -205,6 +208,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             routes: Vec::new(),
             nav: Vec::new(),
             route_limits: Vec::new(),
+            cross_origin_allowed: Vec::new(),
             screens: Vec::new(),
             actions: Vec::new(),
             identity: None,
@@ -351,6 +355,21 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
+    /// Let other origins' pages post to a registered route. Every registered
+    /// route refuses a browser's cross-origin form post (and other unsafe
+    /// methods) with a 403 by default, so a page elsewhere can't act with a
+    /// visitor's cookies (CSRF). Opt out here for posts other sites send on
+    /// purpose: an API called from other origins (with CORS), a sign-in
+    /// provider's `form_post` callback, a payment return page. Requests that
+    /// aren't from a browser (webhooks, curl) are never refused. Middleware
+    /// (`layer`) answering a post before routing isn't covered. `path` must
+    /// be registered with `route`, or `load` fails.
+    #[must_use]
+    pub fn allow_cross_origin(mut self, path: &'static str) -> Self {
+        self.cross_origin_allowed.push(path);
+        self
+    }
+
     /// Apply a tower layer (sessions, auth, compression) to every
     /// HTTP route, content pages included. Later calls wrap earlier ones.
     /// HTTP only: SSH and `export` don't pass through it.
@@ -431,6 +450,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// layout names.
     pub fn load(&self) -> Result<Arc<Content>, Error> {
         self.check_route_limits().map_err(Error::Content)?;
+        self.check_cross_origin().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
         self.check_actions().map_err(Error::Content)?;
         // A registered route there would panic in the router (a catch-all) or
@@ -525,6 +545,18 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     }
 
     // Each `rate_limit` names a registered route, once, with a nonzero quota.
+    // Each `allow_cross_origin` names a registered route.
+    fn check_cross_origin(&self) -> Result<(), String> {
+        self.cross_origin_allowed
+            .iter()
+            .find(|path| !self.routes.iter().any(|(route, _)| route == *path))
+            .map_or(Ok(()), |path| {
+                Err(format!(
+                    "allow_cross_origin: {path} is not a registered route"
+                ))
+            })
+    }
+
     fn check_route_limits(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for (path, limiter) in &self.route_limits {

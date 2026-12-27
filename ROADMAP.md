@@ -337,7 +337,9 @@ Two ways to use htmx, used together:
   keeps focus in an add box and scroll in a long list. A handler without a
   fragment falls back to boost.
 
-**What the engine adds**, each additive (0.10.x):
+**What the engine adds**, released together as 0.11.0 (items 1–3 are
+additive; item 4 can refuse posts that worked before, which a patch
+release mustn't do silently):
 
 1. **Site assets** ✅ (unreleased). `Site::assets(&ASSETS)`: an `include_dir!` of the
    site's own files (JS, CSS, images, fonts), served under `/assets/…`,
@@ -369,9 +371,11 @@ Two ways to use htmx, used together:
    429 is a line of text, so it only gets `HX-Reswap: innerHTML`: the
    message replaces the target's contents and the page stays. Both send
    `HX-Reselect: unset` (an inherited `hx-select` would empty them).
-4. **Cross-origin protection by default** (finding 3), opt-out for APIs.
-   Its trigger, a second site with forms, has arrived, and every enhanced
-   post needs it.
+4. **Cross-origin protection by default** ✅ (unreleased; finding 3),
+   opt-out for APIs (`Site::allow_cross_origin(path)`). The guestbook's
+   check, on every registered route's `MethodRouter` (content is
+   GET-only), outside the route's rate limit so a forged post doesn't
+   spend the victim's quota.
 
 **Defaults the engine owns**, each a gotcha otherwise:
 
@@ -527,11 +531,10 @@ Open:
    bars sites from `FromRef` (no substates, no extractors needing it), so the
    state stays the site's own type. Request extensions alone (`Extension<T>`)
    were rejected as checked only at runtime.
-3. **Cross-origin protection could be an engine default.** Every site with
-   forms needs the same `Sec-Fetch-Site`/`Origin` check the guestbook carries
-   (`src/cross_origin.rs`). A default layer in the engine, opt-out for APIs,
-   would make sites safe without thinking about it. Planned in step 8,
-   whose enhanced posts all need it.
+3. ~~Cross-origin protection could be an engine default.~~ Resolved (step
+   8, item 4): the guestbook's `Sec-Fetch-Site`/`Origin` check is on every
+   registered route, opt-out with `Site::allow_cross_origin`. The guestbook
+   can drop its own copy once it's on the release.
 4. **Sites can't build a `ScreenContext`** (it's `#[non_exhaustive]`), so a
    site tests its screen and action functions by calling their inner logic
    directly, as the guestbook does. Fine so far; a `ScreenContext::new` if
