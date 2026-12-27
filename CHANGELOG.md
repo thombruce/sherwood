@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-27
+
 ### Changed
 
 - SSH is bounded so it can't exhaust the process (which serves HTTP too):
