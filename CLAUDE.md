@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Sherwood: a library crate for websites built from a Markdown content tree plus server-side routes, served from one binary as HTML (Axum + maud, styled by drizzle-css) and as a terminal UI over SSH (russh + ratatui). Extracted from thombruce.com, which is its main consumer and where its earlier history and PRs live (`thombruce/thombruce.com#N` in commit messages). Version 0.10 is a clean break from the Sailfish-based SSG of 0.9 (still at the `v0.9.0` tag), released as minors while pre-1.0. Published on crates.io from 0.10.0 (sites depend on `sherwood = "0.10"`); 0.10 alphas were consumed as git dependencies by tag.
+Sherwood: a library crate for websites built from a Markdown content tree plus server-side routes, served from one binary as HTML (Axum + maud, styled by drizzle-css) and as a terminal UI over SSH (russh + ratatui). Extracted from thombruce.com, which is its main consumer and where its earlier history and PRs live (`thombruce/thombruce.com#N` in commit messages). Version 0.10 is a clean break from the Sailfish-based SSG of 0.9 (still at the `v0.9.0` tag), released as minors while pre-1.0. Published on crates.io from 0.10.0 (sites depend on `sherwood = "0.11"` since 0.11.0); 0.10 alphas were consumed as git dependencies by tag.
 
 `ROADMAP.md` holds the plan, decisions and deferred work for growing Sherwood into a web-app framework; check it before adding framework features, and update it when a decision changes.
 
