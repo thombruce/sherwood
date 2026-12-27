@@ -228,13 +228,8 @@ things, not to ship them. Three layers, each built on the one below:
    a footer key opens a prompt; `.signed_in()` hides it from anonymous
    visitors). Multi-field forms (Tab between fields, multi-line text) would
    follow on the same pieces, when a site needs them.
-3. **Site-owned interactive screens.** The site receives key events and a
-   ratatui `Frame`, keeps its own state, and runs async work; the engine
-   still owns SSH, sizing and output. A virtual terminal may want the whole
-   SSH session rather than one screen among the nav, so this likely includes
-   a hook replacing the default TUI (`Site::ssh_app`, or similar). Designed
-   against its first real consumer (thombruce.com's terminal), not ahead of
-   it.
+3. **Site-owned SSH layouts.** Designed below ("SSH layouts"), against
+   its first real consumer, thombruce.com's virtual terminal.
 
 The shared groundwork is in place for all three: `input.rs` decodes bytes to
 keys (UTF-8 and escape sequences carried across packets, control characters
@@ -242,6 +237,65 @@ dropped) and `LineInput` edits a line. Both are internal for now and would
 become public with layer 3. Known limit for every layer: russh only sends a
 handler's output when it returns, so an action or load can't show progress
 (step 5).
+
+#### SSH layouts
+
+The same split as on the web: **Sherwood provides the engine and common
+components; a site provides the layout, and its own components if it wants
+them.** Today the engine owns the whole terminal UI (reading column,
+footer, nav keys assigned from labels, scrolling, prompts) and sites only
+fill it with text (layouts' terminal versions, `Site::screen`,
+`Site::action`).
+
+- **The engine** keeps SSH, sign-in, sizing, decoding bytes to keys, output,
+  the loaded content (nav, docs, listings) and each page's terminal
+  rendering. It offers **common components** a layout can use: a scrollable
+  page view, the nav footer, the line editor and prompt (`LineInput`), the
+  route-screen loader and the action prompt.
+- **The default layout** is today's nav-and-footer UI, rebuilt from those
+  same public components. Sites that don't opt in see no change, and the
+  rebuild proves the components are enough.
+- **A site may replace the layout for the whole session**, roughly:
+
+  ```rust
+  Site::new(&CONTENT).ssh_layout(|session: SshSession| VirtualTerminal::new(session))
+
+  pub trait SshLayout: Send {
+      fn draw(&mut self, frame: &mut Frame);       // the whole screen
+      async fn key(&mut self, key: Key) -> Step;    // every key; Ctrl-C/D still quit
+  }
+  pub enum Step { Stay, Quit }
+  // SshSession: content (nav, docs, listings), user, state, a page's terminal text by path
+  ```
+
+  The names are a sketch; the shape is the decision.
+- **Custom components live with the site.** thombruce.com's terminal is
+  thombruce.com's; it moves into Sherwood only if a second site wants one.
+
+**thombruce.com's virtual terminal**, the first consumer: `ssh
+thombruce.com` lands in what looks like a shell session. The home page is
+shown above a `$ ` prompt with the cursor at the prompt, replacing the nav
+footer. Commands: `ls` (the pages and listings under the current path, from
+the nav and listings), `cd <path>` (shows that page above the prompt),
+`pwd`, `exit` (as `[q] quit`), and `help`. **Up and down scroll the page;
+there's no command history**, since many keyboards (laptops) have no
+PgUp/PgDn, and arrows are the keys everyone has. In the alternate screen
+many terminals send the mouse wheel as arrows, so the wheel may scroll for
+free (to confirm in real clients). Left and right move within the typed
+command. PgUp/PgDn and Home/End can still work where they exist. A hint line
+(`type help, or ls`) helps visitors who aren't developers; tab-completion
+of `cd` paths is a cheap extra, since every path is known.
+
+**Open:**
+- What becomes public: only what the terminal actually uses (likely `Key`,
+  `LineInput`, the page view, `SshSession`). Each public type is a semver
+  commitment, so it's decided by the consumer, not guessed.
+- Release: additive, so 0.10.x, unless rebuilding the default layout forces
+  a break (then 0.11).
+- Order: Sherwood first (the hook, the components made public, the default
+  rebuilt on them with no visible change), then the terminal in
+  thombruce.com, feeding back what the engine is missing. The guestbook
+  keeps the default layout with its screens and actions.
 
 ## Decisions
 
@@ -256,6 +310,8 @@ handler's output when it returns, so an action or load can't show progress
 | Auth | `axum-login` + `tower-sessions` | Home-grown | Security code should be the widely reviewed kind |
 | Engine-owned features | SSH identity, SSH parity for dynamic pages | DB, auth, forms in core | Only the two-frontend concerns are unique to Sherwood |
 | Driver | Second site built as an app | Designing the API up front | Matches "API grows from what sites need" |
+| SSH presentation | Site-replaceable layout over engine components (default layout built from the same ones) | An interactive screen inside the engine's fixed UI; a site-owned whole SSH session | Mirrors the web: the engine owns machinery, the site owns layout. A fixed UI couldn't drop the nav footer for a terminal; owning the session would make every site re-implement SSH plumbing |
+| Virtual terminal scrolling | Up/down scroll the page; no command history | PgUp/PgDn; history on arrows | Laptops often lack PgUp/PgDn; a novelty shell needs scrolling more than history |
 
 ## Future considerations
 
