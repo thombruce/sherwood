@@ -211,7 +211,7 @@ before the guestbook (or any site with accounts) is deployed.
    0, an unregistered path or a duplicate fails `load`. The guestbook's
    `/login` and `/signup` are the first users.
 
-### 7. Interactive SSH
+### 7. Interactive SSH ✅
 
 Sites will want more from the terminal than read-only pages: forms, richer
 ratatui drawing, and interactions of their own. The motivating example is
@@ -228,10 +228,13 @@ things, not to ship them. Three layers, each built on the one below:
    a footer key opens a prompt; `.signed_in()` hides it from anonymous
    visitors). Multi-field forms (Tab between fields, multi-line text) would
    follow on the same pieces, when a site needs them.
-3. **Site-owned SSH layouts.** Designed below ("SSH layouts"), against
-   its first real consumer, thombruce.com's virtual terminal. Engine side
-   done: `Site::ssh_layout`, `sherwood::tui` (`Key`, `LineInput`,
-   `PageView`, `SshLayout`, `Step`) and `Content::terminal_text`.
+3. **Site-owned SSH layouts** ✅ (0.10.2, #40). `Site::ssh_layout`,
+   `sherwood::tui` (`Key`, `LineInput`, `PageView`, `SshLayout`, `Step`)
+   and `Content::terminal_text`; designed below ("SSH layouts"). Live on
+   thombruce.com as its virtual terminal (thombruce/thombruce.com#44).
+
+Multi-field forms (layer 2) and making more of the default layout public
+remain, each waiting for a site that needs it.
 
 The shared groundwork is in place for all three: `input.rs` decodes bytes to
 keys (UTF-8 and escape sequences carried across packets, control characters
@@ -288,21 +291,23 @@ command. PgUp/PgDn and Home/End can still work where they exist. A hint line
 (`type help, or ls`) helps visitors who aren't developers; tab-completion
 of `cd` paths is a cheap extra, since every path is known.
 
-**Open:**
-- What becomes public: only what the terminal actually uses (likely `Key`,
-  `LineInput`, the page view, `SshSession`). Each public type is a semver
-  commitment, so it's decided by the consumer, not guessed.
-- Release: additive, so 0.10.x, unless rebuilding the default layout forces
-  a break (then 0.11).
-- Order: Sherwood first, then the terminal in thombruce.com, feeding back
-  what the engine is missing. The guestbook keeps the default layout with
-  its screens and actions. **Done on the engine side, narrower than
-  planned:** only what the terminal needs is public; the default layout
-  shares `PageView` (its page body) but its nav footer, listing pagination,
-  screen loader and action prompt stay internal until a site's layout
-  wants them, rather than committing to API nobody uses yet. `key` is
-  synchronous: the terminal's commands read loaded content; an async step
-  (a database lookup from a key) waits for a layout that needs it.
+**How it landed** (0.10.2, then thombruce/thombruce.com#44):
+- **Public:** only what the terminal uses: `Key` (`#[non_exhaustive]`, with
+  Tab, Home, End and Delete decoded), `LineInput` (with a cursor),
+  `PageView`, `SshLayout`, `Step`, and `Content::terminal_text`. The
+  factory gets the existing `ScreenContext` rather than a new session type.
+- **Narrower than planned:** the default layout shares `PageView` (its page
+  body), but its nav footer, listing pagination, screen loader and action
+  prompt stay internal until a site's layout wants them, rather than
+  committing to API nobody uses yet. The guestbook keeps the default.
+- **`key` is synchronous:** the terminal's commands read loaded content;
+  an async step (a database lookup from a key) waits for a layout that
+  needs it.
+- **The terminal** treats listings as directories and pages as files; on
+  a page, a name not found under it is tried beside it, so `cd contact`
+  works from About while `cd ..` still goes up. Tab completes commands
+  and paths.
+- **Released additively** (0.10.2); no break was needed.
 
 ## Decisions
 
