@@ -31,8 +31,8 @@ use ratatui::{Frame, TerminalOptions, Viewport};
 use russh::keys::{PrivateKey, ssh_key};
 use russh::server::ChannelOpenHandle;
 use russh::server::{Auth, Config, Handler, Msg, Server, Session};
-use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet, Pty};
-use tokio::net::TcpListener;
+use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 use crate::content::{Content, Doc, Listing, NavLink, Target};
@@ -122,12 +122,21 @@ async fn accept<S: Clone + Send + Sync + 'static>(
                 continue;
             }
         };
+        // Debug, not warn: once the cap is full, a client could otherwise
+        // write a log line per connect.
         let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-            tracing::warn!(
+            tracing::debug!(
                 "ssh connection from {peer} refused: {} already open",
                 limits.connections
             );
             continue;
+        };
+        let (socket, closer) = match with_closer(socket) {
+            Ok(pair) => pair,
+            Err(err) => {
+                tracing::debug!("ssh connection from {peer} failed: {err}");
+                continue;
+            }
         };
         let conn = server.new_client(Some(peer));
         let signed_in = Arc::clone(&conn.signed_in);
@@ -151,27 +160,30 @@ async fn accept<S: Clone + Send + Sync + 'static>(
                 }
                 Err(_) => return,
             };
-            let handle = session.handle();
             tokio::pin!(session);
             tokio::select! {
                 _ = &mut session => return,
                 () = &mut deadline => {}
             }
+            // Close the socket itself, not a polite disconnect: russh queues
+            // that behind a key exchange the client can stall forever, then
+            // waits for the client to hang up.
             if !signed_in.load(Ordering::Relaxed) {
                 tracing::debug!("ssh connection from {peer} didn't sign in in time");
-                let reason = "sign-in took too long".to_owned();
-                if handle
-                    .disconnect(Disconnect::ByApplication, reason, String::new())
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
+                let _ = closer.shutdown(std::net::Shutdown::Both);
             }
             // Hold the permit until the session ends.
             let _ = session.await;
         });
     }
+}
+
+// The socket, and a second handle on it that can close it whatever state
+// russh's session is in.
+fn with_closer(socket: TcpStream) -> std::io::Result<(TcpStream, std::net::TcpStream)> {
+    let socket = socket.into_std()?;
+    let closer = socket.try_clone()?;
+    Ok((TcpStream::from_std(socket)?, closer))
 }
 
 // Auth attempts one connection may make when visitors are identified by key:
@@ -1573,6 +1585,26 @@ mod tests {
             closes_within(&mut silent, Duration::from_secs(3)).await,
             "silent client"
         );
+
+        // Sends its version, then stalls the key exchange, keeping the
+        // connection alive with a packet now and then (an unencrypted
+        // SSH_MSG_IGNORE resets russh's inactivity timer).
+        {
+            use tokio::io::AsyncWriteExt;
+            let mut stalled = banner(addr).await?;
+            stalled.write_all(b"SSH-2.0-stall\r\n").await?;
+            let ignore = [0, 0, 0, 12, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if stalled.write_all(&ignore).await.is_err() {
+                    break;
+                }
+            }
+            assert!(
+                closes_within(&mut stalled, Duration::from_secs(1)).await,
+                "stalled client"
+            );
+        }
 
         // Through the handshake, but never authenticates.
         let config = Arc::new(client::Config::default());

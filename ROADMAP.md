@@ -194,7 +194,8 @@ before the guestbook (or any site with accounts) is deployed.
    (and the server warns once) rather than every visitor sharing one bucket.
    A missed setting costs protection, not availability.
 3. **SSH limits.** Partly done: a total cap (32 connections), a 30s sign-in
-   deadline, and terminals bounded at 300×100 (so the cap bounds memory, at
+   deadline (the socket closed, so a stalled handshake can't outlast it),
+   and terminals bounded at 300×100 (so the cap bounds memory, at
    under 3 MB a connection), in the engine's own accept loop. Still to do: a
    cap on connections per IP, and on failed auth attempts across connections
    (each connection's `max_auth_attempts` resets). Behind a proxy, SSH sees
