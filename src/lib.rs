@@ -56,6 +56,7 @@ mod view;
 pub use client_ip::ClientIp;
 pub use content::Content;
 pub use frame::FrameRequest;
+pub use htmx::Htmx;
 pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
 pub use routes::SiteContent;

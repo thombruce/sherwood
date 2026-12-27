@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Extension, Router,
     extract::{FromRequestParts, Path, RawQuery, Request},
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, request::Parts},
     middleware::{Next, from_fn, map_response},
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
@@ -178,9 +178,12 @@ pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Conte
     let not_found = serve_html(view::not_found(content, Frame::Marker));
     // The site's routes share its own state (`State<S>`).
     let router = router
-        .fallback(move |content: SiteContent| {
+        .fallback(move |headers: HeaderMap, content: SiteContent| {
             let page = not_found(content);
-            async move { (StatusCode::NOT_FOUND, page.await) }
+            async move {
+                let res = (StatusCode::NOT_FOUND, page.await).into_response();
+                htmx::whole_page(&headers, res)
+            }
         })
         .with_state(state);
     // The content rides along as an extension, for the `SiteContent`
@@ -251,8 +254,8 @@ mod tests {
     use super::*;
     use crate::{DocLayout, Site, SiteContent};
     use axum::body::Body;
-    use axum::http::HeaderName;
     use axum::http::header::HOST;
+    use axum::http::{HeaderName, HeaderValue};
     use include_dir::{Dir, include_dir};
     use tower::ServiceExt; // for `oneshot`
 
@@ -492,6 +495,56 @@ mod tests {
             "htmx:afterSettle",
         ] {
             assert!(js.contains(hook), "no {hook} handler");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handlers_read_htmx_and_engine_errors_show_as_pages() -> TestResult {
+        let site = test_site().route(
+            "/hx",
+            get(|hx: crate::Htmx| async move { format!("{} {:?}", hx.fragment(), hx.target) }),
+        );
+        let app = site.router(&site.load()?);
+        let request = |uri: &str, headers: &[(&str, &str)]| {
+            headers
+                .iter()
+                .fold(Request::builder().uri(uri), |req, (k, v)| {
+                    req.header(*k, *v)
+                })
+                .body(Body::empty())
+        };
+        let fragment = [("hx-request", "true"), ("hx-target", "todo-3")];
+        let boosted = [("hx-request", "true"), ("hx-boosted", "true")];
+
+        let body = body_string(app.clone().oneshot(request("/hx", &fragment)?).await?).await?;
+        assert_eq!(body, r#"true Some("todo-3")"#);
+        let body = body_string(app.clone().oneshot(request("/hx", &boosted)?).await?).await?;
+        assert_eq!(body, "false None");
+        let body = body_string(app.clone().oneshot(request("/hx", &[])?).await?).await?;
+        assert_eq!(body, "false None");
+
+        // The 404 answering a fragment request swaps the whole body, not the
+        // target; a boosted or plain request needs no telling.
+        let retarget = |res: &Response| {
+            (
+                res.headers().get("hx-retarget").cloned(),
+                res.headers().get("hx-reswap").cloned(),
+            )
+        };
+        let res = app.clone().oneshot(request("/nope", &fragment)?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            retarget(&res),
+            (
+                Some(HeaderValue::from_static("body")),
+                Some(HeaderValue::from_static("innerHTML"))
+            )
+        );
+        for headers in [&boosted[..], &[]] {
+            let res = app.clone().oneshot(request("/nope", headers)?).await?;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+            assert_eq!(retarget(&res), (None, None));
         }
         Ok(())
     }
@@ -771,6 +824,21 @@ mod tests {
         let over = app.clone().oneshot(post()?).await?;
         assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(over.headers().contains_key("retry-after"));
+        assert!(!over.headers().contains_key("hx-retarget"));
+        // An htmx fragment request's 429 is shown as the whole page.
+        let fragment = Request::builder()
+            .method("POST")
+            .uri("/form")
+            .header("hx-request", "true")
+            .body(Body::empty())?;
+        let over = app.clone().oneshot(fragment).await?;
+        assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            over.headers()
+                .get("hx-retarget")
+                .and_then(|v| v.to_str().ok()),
+            Some("body")
+        );
 
         // Reading the form isn't limited by it, nor is another route.
         for uri in ["/form", "/form", "/form", "/about"] {

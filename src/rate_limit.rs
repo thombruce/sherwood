@@ -71,14 +71,13 @@ fn refusal(limiter: &Limiter, req: &Request) -> Option<Response> {
         .as_secs()
         .saturating_add(u64::from(wait.subsec_nanos() > 0))
         .max(1);
-    Some(
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, secs.to_string())],
-            "Too many requests.",
-        )
-            .into_response(),
+    let refused = (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, secs.to_string())],
+        "Too many requests.",
     )
+        .into_response();
+    Some(crate::htmx::whole_page(req.headers(), refused))
 }
 
 // Forget clients whose buckets have refilled, every minute, so memory tracks

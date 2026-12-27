@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose response isn't HTML is loaded normally; focus
   moves to `<main>` after a boosted swap unless something (`autofocus`)
   has it. `Site::export` writes `htmx.js`.
+- `Htmx`: an extractor over htmx's request headers. `fragment()` is true
+  when htmx asked for part of a page (`HX-Request`, not boosted or a
+  history restore), so a handler answers with what changed rather than a
+  redirect; `target` is `HX-Target`. The engine's 404 and 429 answer a
+  fragment request with `HX-Retarget: body` and `HX-Reswap: innerHTML`,
+  so they show as the whole page, not inside the target.
 
 ### Changed
 
