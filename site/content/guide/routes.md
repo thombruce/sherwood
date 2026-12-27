@@ -141,6 +141,24 @@ Site::new(&CONTENT)
 
 It applies to the route's form posts and other unsafe methods; reading the page stays under the site-wide limit. So take attempts by POST: a route that checks a code or token on GET (say, `?token=` in a link) gets no tighter limit. A client over it gets `429 Too Many Requests` with a `Retry-After`. Like the site-wide limit, it counts public addresses only, so behind a proxy it needs `$TRUSTED_PROXY_HEADER`. The path must be a registered route given one limit of at least 1, or the site fails to load.
 
+## htmx
+
+`Site::htmx()` makes forms and links feel like an app's without changing them: htmx (served by the engine at `/htmx.js`) fetches each link and form and swaps in the new page's body, so nothing reloads. Pages work the same without JavaScript.
+
+```rust
+Site::new(&CONTENT).htmx()
+```
+
+The engine takes care of the parts that go wrong otherwise:
+
+- Pages and routes carry `Vary: HX-Request, HX-Boosted`, so a cache never mixes htmx's requests with a browser's.
+- htmx keeps no snapshots of pages (signed-in ones included), so Back reloads the page.
+- Error responses are swapped like any other, so a form re-rendered with its errors, a failed login or a 404 shows up: render them as pages, as you would without htmx.
+- Only what htmx can swap in is boosted. Downloads, files under `/assets/`, links and forms to other sites or opening in another tab (`target`, or a button's `formaction`/`formtarget`) are left to the browser, and so is a link whose response isn't HTML (a route serving JSON).
+- Focus moves to `<main>` after each swap, as a page load would move it, unless the new page focuses something itself (`autofocus`).
+
+Two things behave differently from page loads. A script runs once per full load, so set up what a page needs (a sortable list, say) with `htmx.onLoad(…)`, which runs for the first load and every swap; a `<script type="module">` won't run again after a swap. And only the `<title>` is taken from a swapped page's `<head>`, so a tab left open keeps the old stylesheet and script until it's reloaded, after a deploy too.
+
 ## Middleware
 
 `Site::layer` applies a tower layer (sessions, auth, compression) to every HTTP route, content pages and the 404 included. Later calls wrap earlier ones. It's HTTP only: the SSH frontend and `export` don't pass through it. Layers run after routing, so one that rewrites the URI (like `NormalizePath`) won't change which route matches.

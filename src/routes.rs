@@ -4,7 +4,7 @@ use axum::{
     Extension, Router,
     extract::{FromRequestParts, Path, RawQuery, Request},
     http::{StatusCode, request::Parts},
-    middleware::{Next, from_fn},
+    middleware::{Next, from_fn, map_response},
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -20,6 +20,7 @@ use crate::assets;
 use crate::client_ip::{self, ClientIp};
 use crate::content::{Content, Registry};
 use crate::frame::FrameSource;
+use crate::htmx;
 use crate::layouts::Layouts;
 use crate::rate_limit;
 use crate::view::{self, Frame};
@@ -150,6 +151,9 @@ pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Conte
     }
 
     router = router.route(STYLESHEET, get(assets::stylesheet));
+    if site.htmx {
+        router = router.route(htmx::PATH, get(htmx::script));
+    }
     if site.assets.is_some() {
         let content = Arc::clone(content);
         let serve = move |Path(path): Path<String>, RawQuery(query): RawQuery| {
@@ -181,12 +185,14 @@ pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Conte
         .with_state(state);
     // The content rides along as an extension, for the `SiteContent`
     // extractor: outside the site's layers, so their middleware gets it too.
-    let router = site
-        .layers
-        .iter()
-        .fold(router, |router, wrap| wrap(router))
-        .layer(Extension(source))
-        .layer(from_fn(www_redirect));
+    let router = site.layers.iter().fold(router, |router, wrap| wrap(router));
+    // Outside the site's layers, so their responses (a sign-in redirect) vary too.
+    let router = if site.htmx {
+        router.layer(map_response(htmx::vary))
+    } else {
+        router
+    };
+    let router = router.layer(Extension(source)).layer(from_fn(www_redirect));
     let router = match site.rate_limiter.clone() {
         Some(limiter) => router.layer(from_fn_with_state(limiter, rate_limit::limit)),
         None => router,
@@ -421,6 +427,79 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(content.asset_href("nope.js"), "/assets/nope.js");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn htmx_is_opt_in_and_boosts_every_page() -> TestResult {
+        let header = |res: &Response, name: &str| {
+            res.headers()
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let get = |uri: &str| Request::builder().uri(uri).body(Body::empty());
+
+        // Without it: no script, no boost, no Vary, no /htmx.js.
+        let res = test_app()?.oneshot(get("/about")?).await?;
+        assert_eq!(header(&res, "vary"), "");
+        let body = body_string(res).await?;
+        assert!(!body.contains("htmx"), "{body}");
+        let res = test_app()?.oneshot(get("/htmx.js")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        let site = test_site().htmx();
+        let app = site.router(&site.load()?);
+        // Content pages, registered routes and the 404 all vary and boost.
+        for uri in ["/about", "/count", "/nope"] {
+            let res = app.clone().oneshot(get(uri)?).await?;
+            assert_eq!(header(&res, "vary"), "HX-Request, HX-Boosted", "{uri}");
+        }
+        let body = body_string(app.clone().oneshot(get("/about")?).await?).await?;
+        assert!(body.contains(r#"<body hx-boost="true">"#), "{body}");
+        assert!(
+            body.contains(r#"<meta name="htmx-config" content="{&quot;historyCacheSize&quot;:0"#),
+            "{body}"
+        );
+        assert!(
+            body.contains("&quot;includeIndicatorStyles&quot;:false"),
+            "{body}"
+        );
+        let src = body
+            .split(r#"<script src=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .ok_or("no script")?;
+        assert!(src.starts_with("/htmx.js?v="), "{src}");
+
+        let res = app.oneshot(get(src)?).await?;
+        assert_eq!(
+            header(&res, "content-type"),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            header(&res, "cache-control"),
+            "public, max-age=31536000, immutable"
+        );
+        let js = body_string(res).await?;
+        assert!(js.starts_with("var htmx="), "not htmx");
+        // Sherwood's additions: what not to boost, non-page responses, focus.
+        for hook in [
+            "htmx:beforeProcessNode",
+            "formaction",
+            "htmx:beforeSwap",
+            "htmx:afterSettle",
+        ] {
+            assert!(js.contains(hook), "no {hook} handler");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn htmx_route_is_reserved() {
+        let site = test_site().htmx().route("/htmx.js", get(|| async { "" }));
+        assert!(matches!(site.load(), Err(crate::Error::Content(msg)) if msg.contains("/htmx.js")),);
     }
 
     #[tokio::test]

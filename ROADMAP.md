@@ -350,9 +350,12 @@ Two ways to use htmx, used together:
    body is deferred anyway. No bundler; plain ES modules and vendored
    libraries (htmx, SortableJS) served from the site's origin, which also
    permits a strict `script-src 'self'`.
-2. **`Site::htmx()`**, opt-in: serves a vendored, fingerprinted htmx,
+2. **`Site::htmx()`** ✅ (unreleased), opt-in: serves a vendored,
+   fingerprinted htmx (2.0.11; 4.x is still `next` on npm) at `/htmx.js`,
    adds the script and `hx-boost` to the page frame, adds `Vary:
-   HX-Request`, and sets safe defaults (below).
+   HX-Request`, and sets safe defaults (below). Checked in a browser on the
+   guestbook: boosted links, form errors, sign-in redirects, the frame
+   hook, Back and a 404.
 3. **An `Htmx` extractor** over the request headers, whose `fragment()`
    tells a handler to return a fragment rather than a redirect. A boosted
    request also sends `HX-Request`, so "fragment" means `HX-Request`
@@ -364,15 +367,38 @@ Two ways to use htmx, used together:
 
 **Defaults the engine owns**, each a gotcha otherwise:
 
-- `Vary: HX-Request`, or a cache can serve a fragment at a page's URL and
-  Back shows a bare list item.
+- `Vary: HX-Request, HX-Boosted`, or a cache can serve a fragment at a
+  page's URL and Back shows a bare list item (a boosted request sends
+  `HX-Request` too, so both).
 - `historyCacheSize: 0`: htmx otherwise keeps page snapshots in
-  `localStorage`, signed-in pages included, in plain text. Back refetches.
-- `responseHandling` swaps `422`: htmx 2 ignores 4xx by default, so a form
-  re-rendered with errors would silently do nothing.
+  `sessionStorage`, signed-in pages included, in plain text. Back reloads
+  the page (`refreshOnHistoryMiss`), a full load and never an htmx request;
+  `historyRestoreAsHxRequest: false` is only a fallback.
+- `includeIndicatorStyles: false`: htmx otherwise injects a `<style>`,
+  which a strict `style-src` blocks on every page.
+- Not boosting what htmx can't swap in: downloads, `/assets/` files, other
+  origins and other tabs, a submit button's `formaction`/`formtarget`
+  included (htmx would fetch them as text, refuse them and leave a dead
+  click, or swap them into this tab); a boosted link whose response isn't
+  HTML is loaded normally.
+- `responseHandling` swaps every 4xx and 5xx: htmx 2 ignores them by
+  default, so under boost a form re-rendered with errors, a failed login
+  (401, the guestbook's), a 404 or a 429 would silently do nothing. Every
+  error response here is a page meant to be seen. (The plan said 422 only;
+  the browser check found the 401.)
 - Focus after a boosted swap: a real load resets focus and is announced by
   screen readers; a swap isn't. Move focus to `<main>` after each boosted
-  swap (htmx keeps the `<title>` in sync).
+  swap, unless the page focused something itself (`autofocus`); htmx keeps
+  the `<title>` in sync. Drizzle draws no ring on `main[tabindex="-1"]`
+  (thombruce/drizzle#7).
+
+**For item 3:** error responses are swapped for fragment requests too, so a
+targeted `hx-post` that hits the engine's 404, the site-wide 429 or a 500
+would put a whole page inside its target. The extractor's work should
+include that: engine error pages answering a fragment request could send
+`HX-Retarget: body` and `HX-Reswap: innerHTML`. Site JS loaded as a module
+runs once per full load, not per swap (`htmx.onLoad` for per-page setup;
+in the guide).
 
 Content pages stay pre-rendered and the frame hook still runs per request,
 so boost needs nothing from them. SSH is unaffected: the same domain

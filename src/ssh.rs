@@ -1384,6 +1384,7 @@ mod tests {
             home: Some(0),
             layouts: crate::layouts::Layouts::default(),
             assets: crate::assets::Assets::default(),
+            htmx: false,
         }
     }
 
@@ -2387,6 +2388,7 @@ mod tests {
             home: Some(0),
             layouts: crate::layouts::Layouts::default(),
             assets: crate::assets::Assets::default(),
+            htmx: false,
         };
         let mut app = App::new(0);
         let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap_or_else(|e| match e {});

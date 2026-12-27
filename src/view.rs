@@ -4,6 +4,7 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::assets;
 use crate::content::{Content, Doc, Listing};
+use crate::htmx;
 use crate::layouts;
 use crate::routes::SiteContent;
 
@@ -46,12 +47,16 @@ pub fn render(title: &str, body: &Markup, content: &Content, frame: Frame) -> St
                 @if let Some(href) = content.assets.stylesheet_href() {
                     link rel="stylesheet" href=(href);
                 }
+                @if content.htmx {
+                    meta name="htmx-config" content=(htmx::CONFIG);
+                    script src=(htmx::script_href()) defer {}
+                }
                 title {
                     (title)
                     @if let Some(site) = content.site_name() { " · " (site) }
                 }
             }
-            body {
+            body hx-boost=[content.htmx.then_some("true")] {
                 nav {
                     @for (i, link) in content.nav.iter().enumerate() {
                         @if i > 0 { " · " }

@@ -14,19 +14,39 @@ use include_dir::Dir;
 static FINGERPRINT: LazyLock<String> =
     LazyLock::new(|| fingerprint(drizzle_css::CSS_MIN.as_bytes()));
 
-fn fingerprint(bytes: &[u8]) -> String {
+pub fn fingerprint(bytes: &[u8]) -> String {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
-// The current fingerprinted URL never changes; anything else revalidates.
-const fn cache_control(current: bool) -> &'static str {
-    if current {
+// Serve embedded bytes by fingerprint: the current fingerprinted URL never
+// changes, so it's cached for good; anything else (no query, an old
+// fingerprint) revalidates, so it can't go stale. `nosniff`, since a file of
+// unknown type is served as bytes and mustn't be guessed into HTML.
+pub fn serve_fingerprinted(
+    bytes: &'static [u8],
+    content_type: &'static str,
+    fingerprint: &str,
+    query: Option<&str>,
+) -> Response {
+    let current = query
+        .and_then(|q| q.strip_prefix("v="))
+        .is_some_and(|v| v == fingerprint);
+    let cache = if current {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
-    }
+    };
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, cache),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 static HREF: LazyLock<String> = LazyLock::new(|| format!("/style.css?v={}", *FINGERPRINT));
@@ -37,19 +57,13 @@ pub fn stylesheet_href() -> &'static str {
 }
 
 // Serve the drizzle-css stylesheet from an embedded constant (no static
-// files). The current fingerprinted URL is immutable; anything else (a bare
-// `/style.css`, an old fingerprint) is revalidated, so it can't go stale.
-pub async fn stylesheet(RawQuery(query): RawQuery) -> impl IntoResponse {
-    let current = query
-        .as_deref()
-        .and_then(|q| q.strip_prefix("v="))
-        .is_some_and(|v| v == *FINGERPRINT);
-    (
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, cache_control(current)),
-        ],
-        drizzle_css::CSS_MIN,
+// files).
+pub async fn stylesheet(RawQuery(query): RawQuery) -> Response {
+    serve_fingerprinted(
+        drizzle_css::CSS_MIN.as_bytes(),
+        "text/css; charset=utf-8",
+        &FINGERPRINT,
+        query.as_deref(),
     )
 }
 
@@ -103,24 +117,12 @@ impl Assets {
             .map(|(path, (bytes, _))| (path.as_str(), *bytes))
     }
 
-    // Serve one file, cached like the stylesheet. `nosniff`, since an
-    // unknown extension is served as bytes and mustn't be guessed into HTML.
+    // Serve one file, cached like the stylesheet.
     pub fn serve(&self, path: &str, query: Option<&str>) -> Response {
         let Some((bytes, fingerprint)) = self.files.get(path) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let current = query
-            .and_then(|q| q.strip_prefix("v="))
-            .is_some_and(|v| v == fingerprint);
-        (
-            [
-                (header::CONTENT_TYPE, content_type(path)),
-                (header::CACHE_CONTROL, cache_control(current)),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            *bytes,
-        )
-            .into_response()
+        serve_fingerprinted(bytes, content_type(path), fingerprint, query)
     }
 }
 
