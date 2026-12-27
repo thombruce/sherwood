@@ -427,7 +427,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         Ok(())
     }
 
-    // The HTTP router for loaded content.
+    /// The HTTP app for loaded content, as `serve` runs it but without a port
+    /// (or the site-wide rate limit, which `serve` adds): for driving with
+    /// `tower`'s `oneshot` in tests. See the guide's Testing page.
     pub fn router(&self, content: &Arc<Content>) -> Router {
         routes::app(self, content)
     }
