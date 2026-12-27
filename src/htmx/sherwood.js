@@ -67,11 +67,12 @@ document.addEventListener("htmx:beforeSwap", (event) => {
   location.href = xhr.responseURL + (pathInfo.anchor ? `#${pathInfo.anchor}` : "");
 });
 
-// After a boosted swap, move focus to the new page's <main>, as a real page
-// load would, so keyboard and screen-reader users start there. Unless htmx
-// already focused something (an `autofocus` field, an input it kept).
+// After a whole-page swap (boosted, or the engine's 404 retargeted to the
+// body), move focus to the new page's <main>, as a real page load would,
+// so keyboard and screen-reader users start there. Unless htmx already
+// focused something (an `autofocus` field, an input it kept).
 document.addEventListener("htmx:afterSettle", (event) => {
-  if (!event.detail.boosted) return;
+  if (!event.detail.boosted && event.target !== document.body) return;
   if (document.activeElement && document.activeElement !== document.body) return;
   const main = document.querySelector("main");
   if (!main) return;

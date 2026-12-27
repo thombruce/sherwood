@@ -157,6 +157,29 @@ The engine takes care of the parts that go wrong otherwise:
 - Only what htmx can swap in is boosted. Downloads, files under `/assets/`, links and forms to other sites or opening in another tab (`target`, or a button's `formaction`/`formtarget`) are left to the browser, and so is a link whose response isn't HTML (a route serving JSON).
 - Focus moves to `<main>` after each swap, as a page load would move it, unless the new page focuses something itself (`autofocus`).
 
+### Fragments
+
+Boost swaps whole pages. Where an action changes only part of one (ticking off a todo, adding to a list), let htmx swap just that part: give the form `hx-post` and `hx-target`, and have the handler answer with the changed piece, rendered by the same maud function the full page uses. Take the `sherwood::Htmx` extractor and check `fragment()`, which is true when htmx asked for part of a page (not a boosted link or form, which gets the whole page):
+
+```rust
+async fn toggle(hx: Htmx, State(db): State<Db>, Path(id): Path<i64>) -> Response {
+    match (todo::toggle(&db, id).await, hx.fragment()) {
+        (Ok(item), true) => Html(item_html(&item).into_string()).into_response(),
+        (Ok(_), false) => Redirect::to("/").into_response(),
+        // A failure answers htmx with a fragment too, or the item would be
+        // replaced by an empty response.
+        (Err(_), true) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, Html(error_html().into_string())).into_response()
+        }
+        (Err(_), false) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+```
+
+The same form keeps `method` and `action`, so without JavaScript it posts and redirects as before. Answer a failure with a fragment too (an error message for the target): htmx swaps it into the target like any other response. The engine's own 404 shows as the whole page instead, and its 429 replaces the target's contents with its message. axum's own rejections in your handlers (a `Form` or `Path` that doesn't parse: a plain-text 400 or 422) and the empty 405 for a wrong method aren't adjusted, so they land in the target as they are.
+
+### Differences from page loads
+
 Two things behave differently from page loads. A script runs once per full load, so set up what a page needs (a sortable list, say) with `htmx.onLoad(…)`, which runs for the first load and every swap; a `<script type="module">` won't run again after a swap. And only the `<title>` is taken from a swapped page's `<head>`, so a tab left open keeps the old stylesheet and script until it's reloaded, after a deploy too.
 
 ## Middleware

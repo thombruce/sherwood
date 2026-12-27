@@ -356,11 +356,19 @@ Two ways to use htmx, used together:
    HX-Request`, and sets safe defaults (below). Checked in a browser on the
    guestbook: boosted links, form errors, sign-in redirects, the frame
    hook, Back and a 404.
-3. **An `Htmx` extractor** over the request headers, whose `fragment()`
-   tells a handler to return a fragment rather than a redirect. A boosted
-   request also sends `HX-Request`, so "fragment" means `HX-Request`
-   without `HX-Boosted`; checking the raw header would swap a lone list
-   item in for the whole page.
+3. **An `Htmx` extractor** ✅ (unreleased) over the request headers, whose
+   `fragment()` tells a handler to return a fragment rather than a
+   redirect. A boosted request also sends `HX-Request`, so "fragment"
+   means `HX-Request` without `HX-Boosted` (or a history restore);
+   checking the raw header would swap a lone list item in for the whole
+   page. Also `target` (`HX-Target`). The engine's 404 answers a
+   fragment request with `HX-Retarget: body` and `HX-Reswap: innerHTML
+   show:window:top`, so it shows as the page (browser-checked: one nav,
+   one main, the title updated; the URL stays, as for any fragment
+   request, and must: pushing a POST's URL would make Back GET it). Its
+   429 is a line of text, so it only gets `HX-Reswap: innerHTML`: the
+   message replaces the target's contents and the page stays. Both send
+   `HX-Reselect: unset` (an inherited `hx-select` would empty them).
 4. **Cross-origin protection by default** (finding 3), opt-out for APIs.
    Its trigger, a second site with forms, has arrived, and every enhanced
    post needs it.
@@ -392,13 +400,11 @@ Two ways to use htmx, used together:
   the `<title>` in sync. Drizzle draws no ring on `main[tabindex="-1"]`
   (thombruce/drizzle#7).
 
-**For item 3:** error responses are swapped for fragment requests too, so a
-targeted `hx-post` that hits the engine's 404, the site-wide 429 or a 500
-would put a whole page inside its target. The extractor's work should
-include that: engine error pages answering a fragment request could send
-`HX-Retarget: body` and `HX-Reswap: innerHTML`. Site JS loaded as a module
-runs once per full load, not per swap (`htmx.onLoad` for per-page setup;
-in the guide).
+Error responses are swapped for fragment requests too, so a site's own
+failing fragment handler should answer with a fragment (an error message
+for the target) or retarget itself; the `Htmx` docs say so. Site JS loaded
+as a module runs once per full load, not per swap (`htmx.onLoad` for
+per-page setup; in the guide).
 
 Content pages stay pre-rendered and the frame hook still runs per request,
 so boost needs nothing from them. SSH is unaffected: the same domain

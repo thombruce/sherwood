@@ -2,10 +2,11 @@
 // fingerprinted at `/htmx.js` with Sherwood's additions appended
 // (`htmx/sherwood.js`: what not to boost, non-page responses, focus), the
 // config pages carry, and the `Vary` the site's pages and routes get.
+use std::convert::Infallible;
 use std::sync::LazyLock;
 
-use axum::extract::RawQuery;
-use axum::http::{HeaderValue, header};
+use axum::extract::{FromRequestParts, RawQuery};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header, request::Parts};
 use axum::response::{IntoResponse, Response};
 
 use crate::assets;
@@ -55,4 +56,147 @@ pub async fn vary(mut res: Response) -> Response {
         HeaderValue::from_static("HX-Request, HX-Boosted"),
     );
     res
+}
+
+/// What htmx says about a request, from its headers.
+///
+/// Take `hx: Htmx` in a handler: [`Htmx::fragment`] tells it to answer with
+/// only what changed (the list item a `hx-post` targets) rather than a
+/// redirect or a page.
+///
+/// ```ignore
+/// async fn toggle(hx: Htmx, …) -> Response {
+///     match (todo::toggle(&db, id).await, hx.fragment()) {
+///         (Ok(item), true) => Html(item_html(&item).into_string()).into_response(),
+///         (Ok(_), false) => Redirect::to("/").into_response(),
+///         (Err(_), true) => {
+///             (StatusCode::INTERNAL_SERVER_ERROR, Html(error_html().into_string())).into_response()
+///         }
+///         (Err(_), false) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+///     }
+/// }
+/// ```
+///
+/// A fragment answer that fails should be a fragment too (an error message
+/// for the target), or set `HX-Retarget: body` and `HX-Reswap: innerHTML`
+/// to show a whole page instead: with [`Site::htmx`](crate::Site::htmx),
+/// htmx swaps error responses into the request's target like any other.
+/// The engine's own 404 shows as the whole page; its 429 replaces the
+/// target's contents.
+///
+/// The extractor works whoever loads htmx, but the `Vary` header and the
+/// error swapping come with [`Site::htmx`](crate::Site::htmx).
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Htmx {
+    /// `HX-Request`: htmx sent it, boosted or not.
+    pub request: bool,
+    /// `HX-Boosted`: a boosted link or form, which gets the whole page.
+    pub boosted: bool,
+    /// `HX-History-Restore-Request`: htmx restoring history, which gets the
+    /// whole page.
+    pub history_restore: bool,
+    /// `HX-Target`: the `id` (else `data-id`) of the element the response
+    /// will be swapped into, if it has one. htmx percent-encodes a value
+    /// that isn't Latin-1 (and sends `HX-Target-URI-AutoEncoded`).
+    pub target: Option<String>,
+}
+
+impl Htmx {
+    /// Read the headers directly: for middleware, or anywhere without an
+    /// extractor.
+    #[must_use]
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        let flag = |name: &str| headers.get(name).is_some_and(|v| v == "true");
+        Self {
+            request: flag("hx-request"),
+            boosted: flag("hx-boosted"),
+            history_restore: flag("hx-history-restore-request"),
+            target: headers
+                .get("hx-target")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        }
+    }
+
+    /// Whether to answer with a fragment: htmx asked, and not for a whole
+    /// page (a boosted link or form, or a history restore).
+    #[must_use]
+    pub const fn fragment(&self) -> bool {
+        self.request && !self.boosted && !self.history_restore
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Htmx {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(Self::from_headers(&parts.headers))
+    }
+}
+
+// An engine page (the 404) answering a fragment request: show it as the
+// whole page, scrolled to the top, not inside the request's target, where
+// htmx would put a full page's nav and main.
+pub fn whole_page(headers: &HeaderMap, res: Response) -> Response {
+    swap(headers, res, Some("body"), "innerHTML show:window:top")
+}
+
+// An engine message (the 429's line of text) answering a fragment request:
+// into the target, replacing its contents, so the element survives (an
+// `outerHTML` or `delete` swap would remove it) and the page stays.
+pub fn in_target(headers: &HeaderMap, res: Response) -> Response {
+    swap(headers, res, None, "innerHTML")
+}
+
+// Override how a fragment request's response is swapped. `HX-Reselect:
+// unset` too: an inherited `hx-select` would filter it down to nothing.
+fn swap(
+    headers: &HeaderMap,
+    mut res: Response,
+    target: Option<&'static str>,
+    style: &'static str,
+) -> Response {
+    if Htmx::from_headers(headers).fragment() {
+        let headers = res.headers_mut();
+        if let Some(target) = target {
+            headers.insert(
+                HeaderName::from_static("hx-retarget"),
+                HeaderValue::from_static(target),
+            );
+        }
+        headers.insert(
+            HeaderName::from_static("hx-reswap"),
+            HeaderValue::from_static(style),
+        );
+        headers.insert(
+            HeaderName::from_static("hx-reselect"),
+            HeaderValue::from_static("unset"),
+        );
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragment_means_htmx_asked_for_part_of_a_page() {
+        let hx = |names: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for name in names {
+                headers.insert(*name, HeaderValue::from_static("true"));
+            }
+            Htmx::from_headers(&headers).fragment()
+        };
+        assert!(hx(&["hx-request"]));
+        assert!(!hx(&[]));
+        assert!(!hx(&["hx-request", "hx-boosted"]));
+        assert!(!hx(&["hx-request", "hx-history-restore-request"]));
+        // Only "true" counts.
+        let mut headers = HeaderMap::new();
+        headers.insert("hx-request", HeaderValue::from_static("false"));
+        assert!(!Htmx::from_headers(&headers).fragment());
+    }
 }
