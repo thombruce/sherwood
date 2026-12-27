@@ -381,7 +381,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// with `include_dir!`, under `/assets/`. Link them with
     /// [`Content::asset_href`], which fingerprints the URL so each version is
     /// cached for good. Content and registered routes can't also live under
-    /// `/assets/` (`load` fails).
+    /// `/assets/` (`load` fails), and a catch-all route (`/{*rest}`) doesn't
+    /// reach it: a missing asset is a bare 404.
     #[must_use]
     pub const fn assets(mut self, assets: &'static Dir<'static>) -> Self {
         self.assets = Some(assets);
