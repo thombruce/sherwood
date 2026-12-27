@@ -145,7 +145,7 @@ It applies to the route's form posts and other unsafe methods; reading the page 
 
 Every registered route refuses a browser's form post (or other unsafe method) from another site's page with `403 Forbidden`, so a page elsewhere can't submit your forms with a visitor's cookies (cross-site request forgery). Browsers label each request with `Sec-Fetch-Site`, or on older ones `Origin`, and a page can't forge either. A request with neither isn't from a browser (a webhook, `curl`), so it carries no visitor's cookies and passes. Subdomains count as other sites. Reads are never refused.
 
-A route that pages on other origins call on purpose, an API with CORS, opts out:
+Some routes take posts from other sites on purpose, and opt out: an API called from other origins (with CORS), a sign-in provider posting back to your callback (Sign in with Apple, or any provider using `response_mode=form_post`), a payment provider's or 3-D Secure return page.
 
 ```rust
 Site::new(&CONTENT)
@@ -153,7 +153,7 @@ Site::new(&CONTENT)
     .allow_cross_origin("/api/subscribe")
 ```
 
-The check comes before a route's rate limit, so a forged post doesn't spend the visitor's quota. The path must be a registered route, or the site fails to load.
+The check comes before a route's rate limit, so a forged post doesn't spend the visitor's quota. It sits on registered routes, so middleware of your own (`Site::layer`) that answers a post itself, before routing, isn't covered: check there, or handle the post in a route. The path must be a registered route, or the site fails to load.
 
 ## htmx
 

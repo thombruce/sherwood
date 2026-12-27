@@ -337,7 +337,9 @@ Two ways to use htmx, used together:
   keeps focus in an add box and scroll in a long list. A handler without a
   fragment falls back to boost.
 
-**What the engine adds**, each additive (0.10.x):
+**What the engine adds**, released together as 0.11.0 (items 1–3 are
+additive; item 4 can refuse posts that worked before, which a patch
+release mustn't do silently):
 
 1. **Site assets** ✅ (unreleased). `Site::assets(&ASSETS)`: an `include_dir!` of the
    site's own files (JS, CSS, images, fonts), served under `/assets/…`,

@@ -358,10 +358,12 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// Let other origins' pages post to a registered route. Every registered
     /// route refuses a browser's cross-origin form post (and other unsafe
     /// methods) with a 403 by default, so a page elsewhere can't act with a
-    /// visitor's cookies (CSRF); for an API that browsers on other origins
-    /// call, opt out here (and add CORS). Requests that aren't from a
-    /// browser (webhooks, curl) are never refused. `path` must be registered
-    /// with `route`, or `load` fails.
+    /// visitor's cookies (CSRF). Opt out here for posts other sites send on
+    /// purpose: an API called from other origins (with CORS), a sign-in
+    /// provider's `form_post` callback, a payment return page. Requests that
+    /// aren't from a browser (webhooks, curl) are never refused. Middleware
+    /// (`layer`) answering a post before routing isn't covered. `path` must
+    /// be registered with `route`, or `load` fails.
     #[must_use]
     pub fn allow_cross_origin(mut self, path: &'static str) -> Self {
         self.cross_origin_allowed.push(path);

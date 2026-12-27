@@ -14,14 +14,27 @@ use axum::response::{IntoResponse, Response};
 // cookies too, a token would only matter for browsers that send neither
 // header nor honour SameSite.
 pub async fn protect(req: Request, next: Next) -> Response {
-    if req.method().is_safe() || same_origin(req.headers()) {
+    if req.method().is_safe() || same_origin(req.headers(), host(&req)) {
         next.run(req).await
     } else {
         (StatusCode::FORBIDDEN, "Cross-origin request refused.").into_response()
     }
 }
 
-fn same_origin(headers: &HeaderMap) -> bool {
+// The host the request was sent to: `Host` over HTTP/1.1, the URI's
+// authority (`:authority`) over HTTP/2, which has no `Host` header.
+pub fn host(req: &Request) -> Option<&str> {
+    req.headers()
+        .get(HOST)
+        .and_then(|h| h.to_str().ok())
+        .or_else(|| {
+            req.uri()
+                .authority()
+                .map(axum::http::uri::Authority::as_str)
+        })
+}
+
+fn same_origin(headers: &HeaderMap, host: Option<&str>) -> bool {
     if let Some(site) = headers.get("sec-fetch-site") {
         // "none": the visitor did it themselves (typed URL, bookmark).
         // "same-site" is refused: a sibling subdomain may be someone else's.
@@ -30,19 +43,21 @@ fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(ORIGIN) else {
         return true;
     };
-    // Origin is scheme://host[:port]; compare it with the Host it was sent to.
+    // Origin is scheme://host[:port]; compare it with the host it was sent to.
     let origin_host = origin
         .to_str()
         .ok()
         .and_then(|o| o.split_once("://"))
         .map(|(_, h)| h);
-    let host = headers.get(HOST).and_then(|h| h.to_str().ok());
     origin_host.is_some() && origin_host == host
 }
 
 #[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
 mod tests {
-    use super::same_origin;
+    use super::{host, same_origin};
+    use axum::body::Body;
+    use axum::extract::Request;
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
@@ -59,26 +74,42 @@ mod tests {
 
     #[test]
     fn same_origin_reads_fetch_metadata_then_origin() {
-        assert!(same_origin(&headers(&[("sec-fetch-site", "same-origin")])));
-        assert!(same_origin(&headers(&[("sec-fetch-site", "none")])));
-        assert!(!same_origin(&headers(&[("sec-fetch-site", "cross-site")])));
-        assert!(!same_origin(&headers(&[("sec-fetch-site", "same-site")])));
+        let host = Some("book.example");
+        let check = |pairs: &[(&'static str, &'static str)]| same_origin(&headers(pairs), host);
+        assert!(check(&[("sec-fetch-site", "same-origin")]));
+        assert!(check(&[("sec-fetch-site", "none")]));
+        assert!(!check(&[("sec-fetch-site", "cross-site")]));
+        assert!(!check(&[("sec-fetch-site", "same-site")]));
         // Fetch metadata wins over a matching Origin.
-        assert!(!same_origin(&headers(&[
+        assert!(!check(&[
             ("sec-fetch-site", "cross-site"),
-            ("origin", "https://book.example"),
-            ("host", "book.example")
-        ])));
-        // Older browsers: Origin against Host.
-        let ok = [("origin", "https://book.example"), ("host", "book.example")];
-        assert!(same_origin(&headers(&ok)));
-        let evil = [("origin", "https://evil.example"), ("host", "book.example")];
-        assert!(!same_origin(&headers(&evil)));
-        assert!(!same_origin(&headers(&[
-            ("origin", "null"),
-            ("host", "book.example")
-        ])));
+            ("origin", "https://book.example")
+        ]));
+        // Older browsers: Origin against the host.
+        assert!(check(&[("origin", "https://book.example")]));
+        assert!(!check(&[("origin", "https://evil.example")]));
+        assert!(!check(&[("origin", "null")]));
+        assert!(!same_origin(
+            &headers(&[("origin", "https://book.example")]),
+            None
+        ));
         // Neither header: not a browser, so no ambient cookies to forge with.
-        assert!(same_origin(&headers(&[])));
+        assert!(check(&[]));
+    }
+
+    #[test]
+    fn host_falls_back_to_the_authority() -> Result<(), axum::http::Error> {
+        // HTTP/1.1: the Host header.
+        let req = Request::builder()
+            .uri("/form")
+            .header("host", "book.example")
+            .body(Body::empty())?;
+        assert_eq!(host(&req), Some("book.example"));
+        // HTTP/2: no Host header, the authority in the URI.
+        let req = Request::builder()
+            .uri("https://book.example/form")
+            .body(Body::empty())?;
+        assert_eq!(host(&req), Some("book.example"));
+        Ok(())
     }
 }

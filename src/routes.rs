@@ -240,12 +240,7 @@ fn serve_html(html: String) -> impl Fn(SiteContent) -> std::future::Ready<Html<S
 // Redirect www.* to the apex host, preserving path, so www doesn't dead-end.
 // ponytail: assumes no port in the Host header (true behind Fly's :443 proxy).
 async fn www_redirect(req: Request, next: Next) -> Response {
-    if let Some(apex) = req
-        .headers()
-        .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|host| host.strip_prefix("www."))
-    {
+    if let Some(apex) = cross_origin::host(&req).and_then(|host| host.strip_prefix("www.")) {
         let path = req.uri().path_and_query().map_or("/", |pq| pq.as_str());
         return Redirect::permanent(&format!("https://{apex}{path}")).into_response();
     }
