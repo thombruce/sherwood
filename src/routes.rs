@@ -462,7 +462,10 @@ mod tests {
             body.contains(r#"<meta name="htmx-config" content="{&quot;historyCacheSize&quot;:0"#),
             "{body}"
         );
-        assert!(body.contains("&quot;includeIndicatorStyles&quot;:false"), "{body}");
+        assert!(
+            body.contains("&quot;includeIndicatorStyles&quot;:false"),
+            "{body}"
+        );
         let src = body
             .split(r#"<script src=""#)
             .nth(1)
