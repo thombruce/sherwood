@@ -6,7 +6,8 @@ to give routes shared state, no database, no sessions or auth, and dynamic
 routes exist over HTTP only. This document records the plan for closing that
 gap, the decisions behind it, and what is deliberately deferred.
 
-Tracked alongside thombruce/thombruce.com#28 (the road to crates.io).
+Tracked alongside thombruce/thombruce.com#28 (the road to crates.io; 0.10.0
+published 2026-12-27).
 
 ## Current limits
 
@@ -366,10 +367,12 @@ the guestbook limits `/login` and `/signup` to 5 a minute).
 
 ### crates.io readiness
 
+**Done: 0.10.0 is published** (2026-12-27, #35), and both sites depend on
+`sherwood = "0.10"`. Releases from here: tag, then `cargo publish`.
+
 The test was "a second site built without workarounds". The guestbook needed
-none it couldn't remove: every engine gap it hit became an engine change. So
-the question is now when to publish, and it's thombruce/thombruce.com#28's to
-answer. What bears on it:
+none it couldn't remove: every engine gap it hit became an engine change.
+What bore on publishing:
 
 - **No open finding would change public API.** Route state (finding 2,
   `Site<S>`) and the per-request frame (finding 1, `Site::frame`, `page()`
@@ -383,5 +386,3 @@ answer. What bears on it:
   replaced). The guide covers every `Site` builder method, `serve`/
   `export`, and testing a site (`load`, `router`, `SiteContent::new`,
   `MockConnectInfo` for rate limits).
-
-Recommendation: publish 0.10.0.
