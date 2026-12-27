@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   images, fonts) under `/assets/`, fingerprinted like `/style.css`:
   `immutable` at the current fingerprint, `no-cache` otherwise, `nosniff`
   always. `Content::asset_href(path)` gives a file's fingerprinted URL.
-  Content under `/assets/` fails `load`. `Site::export` writes the files.
+  Content or a registered route under `/assets/` fails `load`. `Site::export` writes the files.
 - `Site::stylesheet(path)`: link one of the site's assets as a stylesheet on
   every page, after Drizzle's. A path that isn't an asset fails `load`.
 

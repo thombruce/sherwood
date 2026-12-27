@@ -36,7 +36,7 @@ Site::new(&CONTENT)
     .stylesheet("app.css") // linked on every page, after Drizzle's
 ```
 
-Link a file with `content.asset_href("js/app.js")`, from a route's `SiteContent` or a listing layout's `&Content`. The URL carries a fingerprint of the file (`/assets/js/app.js?v=…`), so it's cached for good and changes when the file does. A path that isn't an asset gets no fingerprint, and 404s. There's no bundler: write plain ES modules (`script type="module"`, deferred wherever it sits) and vendor any library as a file. Content can't also live under `/assets/`; `load` fails if it does, as it does for a stylesheet that isn't an asset.
+Link a file with `content.asset_href("js/app.js")`, from a route's `SiteContent` or a listing layout's `&Content`. The URL carries a fingerprint of the file (`/assets/js/app.js?v=…`), so it's cached for good and changes when the file does. A path that isn't an asset gets no fingerprint, and 404s. There's no bundler: write plain ES modules (`script type="module"`, deferred wherever it sits) and vendor any library as a file. Content and registered routes can't also live under `/assets/`; `load` fails if they do, as it does for a stylesheet that isn't an asset.
 
 ## SSH layouts
 

@@ -380,8 +380,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// Serve the site's own static files (JS, CSS, images, fonts), embedded
     /// with `include_dir!`, under `/assets/`. Link them with
     /// [`Content::asset_href`], which fingerprints the URL so each version is
-    /// cached for good. Content can't also live under `/assets/` (`load`
-    /// fails).
+    /// cached for good. Content and registered routes can't also live under
+    /// `/assets/` (`load` fails).
     #[must_use]
     pub const fn assets(mut self, assets: &'static Dir<'static>) -> Self {
         self.assets = Some(assets);
@@ -407,6 +407,19 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self.check_route_limits().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
         self.check_actions().map_err(Error::Content)?;
+        // A registered route there would panic in the router (a catch-all) or
+        // silently shadow a file (a static path), so refuse it here.
+        if self.assets.is_some()
+            && let Some((path, _)) = self
+                .routes
+                .iter()
+                .find(|(path, _)| path.starts_with(assets::PREFIX))
+        {
+            return Err(Error::Content(format!(
+                "route {path} is under {}, where the site's assets are served",
+                assets::PREFIX
+            )));
+        }
         let paths: Vec<&'static str> = self.routes.iter().map(|(path, _)| *path).collect();
         let registry = routes::registry(&paths, &self.nav, &self.layouts);
         let mut content = content::load(self.content, registry).map_err(Error::Content)?;
@@ -715,6 +728,56 @@ mod tests {
         ))],
     );
 
+    // An assets subtree of a bigger embed, as `ROOT.get_dir("static")` gives.
+    static EMBED: Dir = Dir::new(
+        "",
+        &[DirEntry::Dir(Dir::new(
+            "static",
+            &[
+                DirEntry::File(File::new("static/app.css", b"main {}\n")),
+                DirEntry::Dir(Dir::new(
+                    "static/js",
+                    &[DirEntry::File(File::new("static/js/x.js", b"1;\n"))],
+                )),
+            ],
+        ))],
+    );
+
+    #[test]
+    fn assets_from_a_subtree_are_relative_to_it() -> TestResult {
+        let assets = EMBED.get_dir("static").ok_or("no static dir")?;
+        let content = Site::new(&FIXTURES)
+            .layout(SHOUT)
+            .assets(assets)
+            .stylesheet("app.css")
+            .load()?;
+        assert!(
+            content
+                .asset_href("js/x.js")
+                .starts_with("/assets/js/x.js?v=")
+        );
+        assert_eq!(
+            content.asset_href("static/js/x.js"),
+            "/assets/static/js/x.js"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn asset_paths_may_start_with_a_slash() -> TestResult {
+        let content = Site::new(&FIXTURES)
+            .layout(SHOUT)
+            .assets(&ASSETS)
+            .stylesheet("/app.css")
+            .load()?;
+        assert_eq!(
+            content.asset_href("/app.css"),
+            content.asset_href("app.css")
+        );
+        assert!(content.asset_href("app.css").contains("?v="));
+        Ok(())
+    }
+
     #[test]
     fn assets_are_checked_at_load() {
         let missing = Site::new(&FIXTURES)
@@ -724,8 +787,19 @@ mod tests {
         assert!(matches!(missing.load(), Err(Error::Content(msg)) if msg.contains("nope.css")),);
         let shadowed = Site::new(&SHADOWING).assets(&ASSETS);
         assert!(matches!(shadowed.load(), Err(Error::Content(msg)) if msg.contains("/assets/app")),);
-        // Without assets, content there is just content.
+        let routed = Site::new(&FIXTURES)
+            .layout(SHOUT)
+            .assets(&ASSETS)
+            .route("/assets/{*rest}", axum::routing::get(|| async { "" }));
+        assert!(
+            matches!(routed.load(), Err(Error::Content(msg)) if msg.contains("/assets/{*rest}")),
+        );
+        // Without assets, content and routes there are just content and routes.
         assert!(Site::new(&SHADOWING).load().is_ok());
+        let routed = Site::new(&FIXTURES)
+            .layout(SHOUT)
+            .route("/assets/{*rest}", axum::routing::get(|| async { "" }));
+        assert!(routed.load().is_ok());
     }
 
     // fixtures/shout.md selects a site layout, so register one by that name.
@@ -754,7 +828,15 @@ mod tests {
         assert!(dir.join("index.html").is_file());
         assert!(dir.join("style.css").is_file());
         assert!(dir.join("404.html").is_file());
-        assert!(dir.join("assets/js/app.js").is_file());
+        // Every asset, at its path under assets/.
+        assert_eq!(
+            std::fs::read(dir.join("assets/app.css"))?,
+            ASSETS.get_file("app.css").ok_or("no app.css")?.contents()
+        );
+        assert_eq!(
+            std::fs::read(dir.join("assets/js/app.js"))?,
+            ASSETS.get_file("js/app.js").ok_or("no app.js")?.contents()
+        );
         // A static export has no request, so no frame and no marker.
         let about = std::fs::read_to_string(dir.join("about/index.html"))?;
         assert!(!about.contains("sherwood:frame"), "{about}");

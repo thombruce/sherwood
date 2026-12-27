@@ -73,7 +73,7 @@ impl Assets {
     ) -> Result<Self, String> {
         let mut files = HashMap::new();
         if let Some(dir) = dir {
-            collect(dir, &mut files);
+            collect(dir, dir, &mut files);
         }
         let stylesheet = stylesheet.map(|path| path.trim_start_matches('/').to_owned());
         if let Some(path) = &stylesheet
@@ -124,13 +124,24 @@ impl Assets {
     }
 }
 
-fn collect(dir: &'static Dir<'static>, files: &mut HashMap<String, (&'static [u8], String)>) {
+// Paths are relative to `root`: include_dir keeps them relative to the
+// macro's root, so a subtree (`ROOT.get_dir("static")`) would otherwise be
+// served under its own name.
+fn collect(
+    root: &Dir<'static>,
+    dir: &'static Dir<'static>,
+    files: &mut HashMap<String, (&'static [u8], String)>,
+) {
     for file in dir.files() {
-        let path = file.path().to_string_lossy().replace('\\', "/");
+        let path = file
+            .path()
+            .strip_prefix(root.path())
+            .unwrap_or_else(|_| file.path());
+        let path = path.to_string_lossy().replace('\\', "/");
         files.insert(path, (file.contents(), fingerprint(file.contents())));
     }
     for sub in dir.dirs() {
-        collect(sub, files);
+        collect(root, sub, files);
     }
 }
 
