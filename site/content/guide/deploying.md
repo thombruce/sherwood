@@ -10,6 +10,8 @@ order: 5
 
 Set `$SSH_HOST_KEY` to an OpenSSH-format private key in production so the host fingerprint stays stable. Without it, an ephemeral key is generated on each start and returning visitors see a host-key warning.
 
+SSH and HTTP share one process, so SSH is bounded to keep it from crowding out the site: at most 32 connections at once (more are refused), each must sign in within 30 seconds (anonymous visitors are signed in at once), a terminal is drawn at most 300×100, and an idle session closes after 10 minutes. Behind a proxy, every SSH client shares the proxy's address, so there's no per-client cap yet.
+
 Requests to `www.` are redirected to the apex domain.
 
 Logs go to stderr, filtered by `$RUST_LOG` (default `info`): startup, one line per HTTP request, and warnings. `RUST_LOG=info,tower_http=warn` drops the request lines. Install your own `tracing` subscriber before calling `serve` or `export` to replace the default.

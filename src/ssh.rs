@@ -18,6 +18,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ratatui::Terminal;
@@ -30,7 +31,9 @@ use ratatui::{Frame, TerminalOptions, Viewport};
 use russh::keys::{PrivateKey, ssh_key};
 use russh::server::ChannelOpenHandle;
 use russh::server::{Auth, Config, Handler, Msg, Server, Session};
-use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet, Pty};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::content::{Content, Doc, Listing, NavLink, Target};
 use crate::identity::{self, IdentityFn};
@@ -68,10 +71,107 @@ pub async fn serve<S: Clone + Send + Sync + 'static>(
     let config = Arc::new(config(host_key(host_key_pem)?, extras.identity.is_some()));
 
     // Bind first so "listening" is only logged once it's true.
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = TcpListener::bind(addr).await?;
     tracing::info!("ssh listening on {addr}");
-    let mut server = AppServer { content, extras };
-    server.run_on_socket(config, &listener).await
+    let server = AppServer { content, extras };
+    accept(server, config, listener, Limits::default()).await;
+    Ok(())
+}
+
+// What one SSH server allows, so idle or abandoned connections can't use up
+// the process (which serves HTTP too).
+#[derive(Clone, Copy)]
+struct Limits {
+    // Connections open at once; more are closed on accept. Each holds a task,
+    // a socket and, once a terminal opens, its buffers (under 3 MB: see
+    // MAX_COLS), so 32 stay under ~100 MB at worst.
+    // ponytail: one total cap; per-client caps need the client's address,
+    // which behind a proxy means the PROXY protocol (ROADMAP step 6 part 3).
+    connections: usize,
+    // How long a connection may take to sign in (anonymous counts) before
+    // it's dropped. Signed-in sessions then idle out after russh's
+    // `inactivity_timeout`.
+    sign_in: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 32,
+            sign_in: Duration::from_secs(30),
+        }
+    }
+}
+
+// russh's accept loop (`run_on_socket`), plus the connection cap and the
+// sign-in deadline.
+async fn accept<S: Clone + Send + Sync + 'static>(
+    mut server: AppServer<S>,
+    config: Arc<Config>,
+    listener: TcpListener,
+    limits: Limits,
+) {
+    let permits = Arc::new(Semaphore::new(limits.connections));
+    loop {
+        let (socket, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Out of file descriptors, say: keep serving, without spinning.
+            Err(err) => {
+                tracing::warn!("ssh accept failed: {err}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+            tracing::warn!(
+                "ssh connection from {peer} refused: {} already open",
+                limits.connections
+            );
+            continue;
+        };
+        let conn = server.new_client(Some(peer));
+        let signed_in = Arc::clone(&conn.signed_in);
+        let config = Arc::clone(&config);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let deadline = tokio::time::sleep(limits.sign_in);
+            tokio::pin!(deadline);
+            // The version exchange happens here: a client that never sends
+            // one is dropped at the deadline too.
+            let session = match tokio::time::timeout_at(
+                deadline.deadline(),
+                russh::server::run_stream(config, socket, conn),
+            )
+            .await
+            {
+                Ok(Ok(session)) => session,
+                Ok(Err(err)) => {
+                    tracing::debug!("ssh connection from {peer} failed: {err}");
+                    return;
+                }
+                Err(_) => return,
+            };
+            let handle = session.handle();
+            tokio::pin!(session);
+            tokio::select! {
+                _ = &mut session => return,
+                () = &mut deadline => {}
+            }
+            if !signed_in.load(Ordering::Relaxed) {
+                tracing::debug!("ssh connection from {peer} didn't sign in in time");
+                let reason = "sign-in took too long".to_owned();
+                if handle
+                    .disconnect(Disconnect::ByApplication, reason, String::new())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            // Hold the permit until the session ends.
+            let _ = session.await;
+        });
+    }
 }
 
 // Auth attempts one connection may make when visitors are identified by key:
@@ -142,6 +242,7 @@ impl<S: Clone + Send + Sync + 'static> Server for AppServer<S> {
             size: (80, 24),
             term: None,
             app: App::new(self.content.home.unwrap_or(0)),
+            signed_in: Arc::default(),
         }
     }
 }
@@ -163,6 +264,9 @@ struct Conn<S> {
     // The site's key lookup, if it has one, and who it found.
     identity: Option<IdentityFn<S>>,
     user: Option<String>,
+    // Set once the connection has signed in (anonymous counts), for the
+    // accept loop's deadline.
+    signed_in: Arc<AtomicBool>,
     // The open route screen's text, as last loaded, and when that load ended.
     route_text: Text<'static>,
     loaded_at: Option<std::time::Instant>,
@@ -292,6 +396,11 @@ impl App {
 impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
     type Error = russh::Error;
 
+    async fn auth_succeeded(&mut self, _: &mut Session) -> Result<(), Self::Error> {
+        self.signed_in.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     // Authentication. Without `Site::ssh_identity` everyone is anonymous and
     // let straight in. With it: reject "none" so the client offers its keys;
     // accept every *offered* key (russh's default), since rejecting unknown
@@ -356,7 +465,7 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.size = (dim(col_width), dim(row_height));
+        self.size = (dim(col_width, MAX_COLS), dim(row_height, MAX_ROWS));
         session.channel_success(channel)?;
         Ok(())
     }
@@ -370,7 +479,7 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         _pix_height: u32,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.size = (dim(col_width), dim(row_height));
+        self.size = (dim(col_width, MAX_COLS), dim(row_height, MAX_ROWS));
         if let Some(term) = self.term.as_mut() {
             let (w, h) = self.size;
             // resize() resets the back buffer, so the next draw is a full redraw;
@@ -722,11 +831,15 @@ fn digit_offset(b: u8) -> Option<usize> {
 // bound matters for safety, not just sanity: ratatui eagerly allocates two
 // width*height cell buffers, so an unclamped size (up to u16::MAX each) would
 // let one connection request a multi-gigabyte allocation and OOM the process.
-// MAX_DIM caps a single terminal's buffers at ~2*500*500 cells.
-fn dim(v: u32) -> u16 {
-    const MAX_DIM: u16 = 500;
-    // Values above u16::MAX saturate, then clamp bounds them into [1, MAX_DIM].
-    u16::try_from(v).unwrap_or(u16::MAX).clamp(1, MAX_DIM)
+// At 48 bytes a cell, MAX_COLS x MAX_ROWS keeps one terminal under 3 MB, so
+// `Limits::connections` of them fit a small machine. A bigger terminal just
+// draws in its top-left 300x100; the text sits in a reading column anyway.
+const MAX_COLS: u16 = 300;
+const MAX_ROWS: u16 = 100;
+
+fn dim(v: u32, max: u16) -> u16 {
+    // Values above u16::MAX saturate, then clamp bounds them into [1, max].
+    u16::try_from(v).unwrap_or(u16::MAX).clamp(1, max)
 }
 
 // Reject an auth attempt, steering the client to its keys or, failing those,
@@ -1059,9 +1172,11 @@ fn listing_footer(listing: &Listing, list_page: usize) -> String {
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
+    use std::time::Duration;
+
     use super::{
-        App, CLEAR, Conn, Content, Doc, Listing, NavLink, Screen, Screens, Target, Text,
-        digit_offset, dim, listing_footer, listing_text, nav_footer, nav_keys, ui,
+        App, CLEAR, Conn, Content, Doc, Listing, MAX_COLS, MAX_ROWS, NavLink, Screen, Screens,
+        Target, Text, digit_offset, dim, listing_footer, listing_text, nav_footer, nav_keys, ui,
     };
     use crate::content::Entry;
     use crate::layouts::doc_text;
@@ -1149,9 +1264,10 @@ mod tests {
     fn dim_clamps_hostile_sizes() {
         // A client-controlled huge dimension must be bounded, or ratatui's
         // eager width*height buffer allocation OOMs the process.
-        assert_eq!(dim(0), 1, "zero floored to 1 cell");
-        assert_eq!(dim(80), 80, "normal size passes through");
-        assert_eq!(dim(u32::MAX), 500, "hostile size capped at MAX_DIM");
+        assert_eq!(dim(0, MAX_COLS), 1, "zero floored to 1 cell");
+        assert_eq!(dim(80, MAX_COLS), 80, "normal size passes through");
+        assert_eq!(dim(u32::MAX, MAX_COLS), 300, "hostile width capped");
+        assert_eq!(dim(u32::MAX, MAX_ROWS), 100, "hostile height capped");
     }
 
     #[test]
@@ -1211,6 +1327,7 @@ mod tests {
             size: (80, 24),
             term: None,
             app: App::new(0),
+            signed_in: Arc::default(),
         }
     }
 
@@ -1272,18 +1389,25 @@ mod tests {
         content: Content,
         extras: super::Extras<S>,
     ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
-        use russh::server::Server;
+        serve_limited(content, extras, super::Limits::default()).await
+    }
+
+    async fn serve_limited<S: Clone + Send + Sync + 'static>(
+        content: Content,
+        extras: super::Extras<S>,
+        limits: super::Limits,
+    ) -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let identified = extras.identity.is_some();
-        let mut server = super::AppServer {
+        let server = super::AppServer {
             content: Arc::new(content),
             extras,
         };
         let host_key =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
         let config = Arc::new(super::config(host_key, identified));
-        tokio::spawn(async move { server.run_on_socket(config, &listener).await });
+        tokio::spawn(super::accept(server, config, listener, limits));
         Ok(addr)
     }
 
@@ -1374,6 +1498,92 @@ mod tests {
                 .await?
                 .success()
         );
+        Ok(())
+    }
+
+    fn plain_extras() -> super::Extras<()> {
+        super::Extras {
+            state: (),
+            screens: Arc::new(Vec::new()),
+            actions: Arc::new(Vec::new()),
+            identity: None,
+        }
+    }
+
+    // Whether the server closes `stream` within `wait`, reading (and
+    // dropping) whatever it sends first.
+    async fn closes_within(stream: &mut tokio::net::TcpStream, wait: Duration) -> bool {
+        use tokio::io::AsyncReadExt;
+        let mut sink = Vec::new();
+        // EOF or a reset both mean closed; only the timeout means open.
+        tokio::time::timeout(wait, stream.read_to_end(&mut sink))
+            .await
+            .is_ok()
+    }
+
+    async fn banner(
+        addr: std::net::SocketAddr,
+    ) -> Result<tokio::net::TcpStream, Box<dyn std::error::Error>> {
+        use tokio::io::AsyncReadExt;
+        let mut stream = tokio::net::TcpStream::connect(addr).await?;
+        let mut start = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut start)).await??;
+        assert_eq!(&start, b"SSH-");
+        Ok(stream)
+    }
+
+    #[tokio::test]
+    async fn connections_over_the_cap_are_closed_until_one_ends() -> TestResult {
+        let limits = super::Limits {
+            connections: 1,
+            sign_in: Duration::from_secs(30),
+        };
+        let addr = serve_limited(content(), plain_extras(), limits).await?;
+        let first = banner(addr).await?;
+        let mut second = tokio::net::TcpStream::connect(addr).await?;
+        assert!(
+            closes_within(&mut second, Duration::from_secs(2)).await,
+            "over the cap"
+        );
+        // The first connection's end frees its place.
+        drop(first);
+        let mut again = Err("never served".into());
+        for _ in 0..20 {
+            again = banner(addr).await;
+            if again.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        again?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_doesnt_sign_in_is_dropped_at_the_deadline() -> TestResult {
+        use russh::client;
+        let limits = super::Limits {
+            connections: 64,
+            sign_in: Duration::from_millis(300),
+        };
+        let addr = serve_limited(content(), plain_extras(), limits).await?;
+        // Silent after the banner: never even sends its version.
+        let mut silent = banner(addr).await?;
+        assert!(
+            closes_within(&mut silent, Duration::from_secs(3)).await,
+            "silent client"
+        );
+
+        // Through the handshake, but never authenticates.
+        let config = Arc::new(client::Config::default());
+        let idle = client::connect(Arc::clone(&config), addr, Client).await?;
+        // Signed in (anonymously): still open past the deadline.
+        let mut visitor = client::connect(config, addr, Client).await?;
+        assert!(visitor.authenticate_none("visitor").await?.success());
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(idle.is_closed(), "unauthenticated client");
+        assert!(!visitor.is_closed(), "signed-in visitor");
+        visitor.channel_open_session().await?;
         Ok(())
     }
 
