@@ -193,12 +193,15 @@ before the guestbook (or any site with accounts) is deployed.
    loopback or CGNAT address, so without a trusted header nothing is limited
    (and the server warns once) rather than every visitor sharing one bucket.
    A missed setting costs protection, not availability.
-3. **SSH limits.** A cap on connections per IP, and on failed auth attempts
-   (russh's `max_auth_attempts`/`auth_rejection_time`), which only matter once
-   SSH keys sign people in (stage 5). Behind Fly, SSH also sees Fly's proxy:
-   per-IP limits need Fly's PROXY protocol (`handlers = ["proxy_proto"]`),
-   parsed before the SSH handshake, so the accept loop moves from russh's
-   `run_on_socket` to per-connection `run_stream`.
+3. **SSH limits.** Partly done: a total cap (32 connections), a 30s sign-in
+   deadline (the socket closed, so a stalled handshake can't outlast it),
+   and terminals bounded at 300×100 (so the cap bounds memory, at
+   under 3 MB a connection), in the engine's own accept loop. Still to do: a
+   cap on connections per IP, and on failed auth attempts across connections
+   (each connection's `max_auth_attempts` resets). Behind a proxy, SSH sees
+   the proxy's address, so per-IP limits need the PROXY protocol (Fly:
+   `handlers = ["proxy_proto"]`; HAProxy and AWS NLB speak it too), parsed
+   in the accept loop before the SSH handshake.
 4. **Stricter limits on chosen routes** ✅. `Site::rate_limit(path,
    per_minute)`, beside `Site::nav`: the engine can't know `/login` is
    sensitive, so the site marks it. It limits the route's unsafe methods

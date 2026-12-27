@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- SSH is bounded so it can't exhaust the process (which serves HTTP too):
+  at most 32 connections at once, more refused on accept; a connection
+  that hasn't signed in (anonymous counts) within 30 seconds has its socket
+  closed, whatever stage of the handshake it's stalled at; a terminal is drawn at
+  most 300×100 (was 500×500, up to ~24 MB a connection; now under 3 MB).
+  An `accept` error (out of file descriptors, say) is logged and the server
+  keeps going instead of stopping SSH.
+
 ## [0.10.0] - 2026-12-27
 
 The first 0.10 release on crates.io, succeeding the Sailfish-based static
