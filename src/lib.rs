@@ -406,11 +406,15 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// and the page's body swapped, with no server changes, so navigation
     /// and form posts don't reload the page. Plain forms keep working
     /// without JavaScript. The engine serves a vendored htmx (2.x) at
-    /// `/htmx.js`, sends `Vary: HX-Request` on every response, and sets
-    /// safe defaults: no history cache (Back reloads), error responses are
-    /// swapped like any other (a form re-rendered with its errors, a failed
-    /// login, a 404: htmx ignores them by default, so a boosted click would
-    /// do nothing), and focus moves to `<main>` after a boosted swap.
+    /// `/htmx.js`, sends `Vary: HX-Request, HX-Boosted` on the site's pages
+    /// and routes, and sets safe defaults: no history cache (Back reloads);
+    /// error responses swapped like any other (a form re-rendered with its
+    /// errors, a failed login, a 404: htmx ignores them by default, so a
+    /// boosted click would do nothing); no injected `<style>`; downloads,
+    /// `/assets/` and other origins' links and forms left to the browser, as
+    /// is a boosted link whose response isn't HTML; and focus moved to
+    /// `<main>` after a boosted swap, unless something else (`autofocus`)
+    /// has it.
     #[must_use]
     pub const fn htmx(mut self) -> Self {
         self.htmx = true;

@@ -149,7 +149,15 @@ It applies to the route's form posts and other unsafe methods; reading the page 
 Site::new(&CONTENT).htmx()
 ```
 
-The engine takes care of the parts that go wrong otherwise. Every response carries `Vary: HX-Request`, so a cache never mixes htmx's requests with a browser's. htmx keeps no snapshots of pages (signed-in ones included), so Back reloads the page. Error responses are swapped like any other, so a form re-rendered with its errors, a failed login or a 404 shows up: render them as pages, as you would without htmx. Focus moves to `<main>` after each swap, as a page load would move it.
+The engine takes care of the parts that go wrong otherwise:
+
+- Pages and routes carry `Vary: HX-Request, HX-Boosted`, so a cache never mixes htmx's requests with a browser's.
+- htmx keeps no snapshots of pages (signed-in ones included), so Back reloads the page.
+- Error responses are swapped like any other, so a form re-rendered with its errors, a failed login or a 404 shows up: render them as pages, as you would without htmx.
+- Only what htmx can swap in is boosted. Downloads, files under `/assets/`, and links and forms to other sites are left to the browser, and so is a link whose response isn't HTML (a route serving JSON).
+- Focus moves to `<main>` after each swap, as a page load would move it, unless the new page focuses something itself (`autofocus`).
+
+Two things behave differently from page loads. A script runs once per full load, so set up what a page needs (a sortable list, say) with `htmx.onLoad(…)`, which runs for the first load and every swap; a `<script type="module">` won't run again after a swap. And only the `<title>` is taken from a swapped page's `<head>`, so a tab left open keeps the old stylesheet and script until it's reloaded, after a deploy too.
 
 ## Middleware
 

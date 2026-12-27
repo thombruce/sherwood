@@ -18,10 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every page, after Drizzle's. A path that isn't an asset fails `load`.
 - `Site::htmx()`: load htmx (vendored 2.0.11, served fingerprinted at
   `/htmx.js`) on every page with boost on, so links and forms swap the
-  page's body instead of reloading it. Every response gets `Vary:
-  HX-Request`. Defaults: no history cache (Back reloads), error responses
-  swapped like any other (htmx ignores 4xx and 5xx otherwise), focus
-  moved to `<main>` after a boosted swap. `Site::export` writes `htmx.js`.
+  page's body instead of reloading it. The site's pages and routes get
+  `Vary: HX-Request, HX-Boosted`. Defaults: no history cache (Back
+  reloads); error responses swapped like any other (htmx ignores 4xx and
+  5xx otherwise); no injected indicator `<style>` (for a strict CSP);
+  downloads, `/assets/` and other origins' links and forms aren't boosted,
+  and a boosted link whose response isn't HTML is loaded normally; focus
+  moves to `<main>` after a boosted swap unless something (`autofocus`)
+  has it. `Site::export` writes `htmx.js`.
 
 ### Changed
 

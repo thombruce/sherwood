@@ -454,7 +454,7 @@ mod tests {
         // Content pages, registered routes and the 404 all vary and boost.
         for uri in ["/about", "/count", "/nope"] {
             let res = app.clone().oneshot(get(uri)?).await?;
-            assert_eq!(header(&res, "vary"), "HX-Request", "{uri}");
+            assert_eq!(header(&res, "vary"), "HX-Request, HX-Boosted", "{uri}");
         }
         let body = body_string(app.clone().oneshot(get("/about")?).await?).await?;
         assert!(body.contains(r#"<body hx-boost="true">"#), "{body}");
@@ -462,6 +462,7 @@ mod tests {
             body.contains(r#"<meta name="htmx-config" content="{&quot;historyCacheSize&quot;:0"#),
             "{body}"
         );
+        assert!(body.contains("&quot;includeIndicatorStyles&quot;:false"), "{body}");
         let src = body
             .split(r#"<script src=""#)
             .nth(1)
@@ -480,7 +481,14 @@ mod tests {
         );
         let js = body_string(res).await?;
         assert!(js.starts_with("var htmx="), "not htmx");
-        assert!(js.contains("htmx:afterSettle"), "no focus handling");
+        // Sherwood's additions: what not to boost, non-page responses, focus.
+        for hook in [
+            "htmx:beforeProcessNode",
+            "htmx:beforeSwap",
+            "htmx:afterSettle",
+        ] {
+            assert!(js.contains(hook), "no {hook} handler");
+        }
         Ok(())
     }
 
