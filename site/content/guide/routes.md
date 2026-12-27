@@ -141,6 +141,20 @@ Site::new(&CONTENT)
 
 It applies to the route's form posts and other unsafe methods; reading the page stays under the site-wide limit. So take attempts by POST: a route that checks a code or token on GET (say, `?token=` in a link) gets no tighter limit. A client over it gets `429 Too Many Requests` with a `Retry-After`. Like the site-wide limit, it counts public addresses only, so behind a proxy it needs `$TRUSTED_PROXY_HEADER`. The path must be a registered route given one limit of at least 1, or the site fails to load.
 
+## Cross-origin posts
+
+Every registered route refuses a browser's form post (or other unsafe method) from another site's page with `403 Forbidden`, so a page elsewhere can't submit your forms with a visitor's cookies (cross-site request forgery). Browsers label each request with `Sec-Fetch-Site`, or on older ones `Origin`, and a page can't forge either. A request with neither isn't from a browser (a webhook, `curl`), so it carries no visitor's cookies and passes. Subdomains count as other sites. Reads are never refused.
+
+A route that pages on other origins call on purpose, an API with CORS, opts out:
+
+```rust
+Site::new(&CONTENT)
+    .route("/api/subscribe", post(subscribe))
+    .allow_cross_origin("/api/subscribe")
+```
+
+The check comes before a route's rate limit, so a forged post doesn't spend the visitor's quota. The path must be a registered route, or the site fails to load.
+
 ## htmx
 
 `Site::htmx()` makes forms and links feel like an app's without changing them: htmx (served by the engine at `/htmx.js`) fetches each link and form and swaps in the new page's body, so nothing reloads. Pages work the same without JavaScript.

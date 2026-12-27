@@ -19,6 +19,7 @@ use crate::Site;
 use crate::assets;
 use crate::client_ip::{self, ClientIp};
 use crate::content::{Content, Registry};
+use crate::cross_origin;
 use crate::frame::FrameSource;
 use crate::htmx;
 use crate::layouts::Layouts;
@@ -171,6 +172,11 @@ pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Conte
         if let Some(limiter) = limiter {
             method_router =
                 method_router.layer(from_fn_with_state(limiter, rate_limit::limit_unsafe));
+        }
+        // Outside the route's limit: a forged post arrives from the victim's
+        // address, and mustn't spend their quota (a login's, say).
+        if !site.cross_origin_allowed.contains(path) {
+            method_router = method_router.layer(from_fn(cross_origin::protect));
         }
         router = router.route(path, method_router);
     }
@@ -549,6 +555,60 @@ mod tests {
             assert_eq!(retarget(&res), (None, None, None));
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn cross_origin_posts_are_refused_unless_allowed() -> TestResult {
+        use axum::extract::connect_info::MockConnectInfo;
+        use std::net::SocketAddr;
+
+        let site = test_site()
+            .route("/form", axum::routing::post(|| async { "posted" }))
+            .route("/api", axum::routing::post(|| async { "api" }))
+            .allow_cross_origin("/api")
+            .rate_limit("/form", 2);
+        // A public client, so the route's limit applies.
+        let app = site
+            .router(&site.load()?)
+            .layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 7], 4000))));
+        let send = |method: &str, uri: &str, site: Option<&str>| {
+            let req = Request::builder().method(method).uri(uri);
+            match site {
+                Some(site) => req.header("sec-fetch-site", site),
+                None => req,
+            }
+            .body(Body::empty())
+        };
+
+        // A forged post is refused, and doesn't spend the visitor's quota.
+        for _ in 0..3 {
+            let res = app
+                .clone()
+                .oneshot(send("POST", "/form", Some("cross-site"))?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        }
+        for site in [Some("same-origin"), None] {
+            let res = app.clone().oneshot(send("POST", "/form", site)?).await?;
+            assert_eq!(res.status(), StatusCode::OK, "{site:?}");
+        }
+        // Reads aren't refused; an allowed route takes any origin's posts.
+        let res = app
+            .clone()
+            .oneshot(send("GET", "/about", Some("cross-site"))?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = app
+            .oneshot(send("POST", "/api", Some("cross-site"))?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[test]
+    fn allow_cross_origin_needs_a_registered_route() {
+        let site = test_site().allow_cross_origin("/nope");
+        assert!(matches!(site.load(), Err(crate::Error::Content(msg)) if msg.contains("/nope")),);
     }
 
     #[test]
