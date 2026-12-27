@@ -411,8 +411,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// error responses swapped like any other (a form re-rendered with its
     /// errors, a failed login, a 404: htmx ignores them by default, so a
     /// boosted click would do nothing); no injected `<style>`; downloads,
-    /// `/assets/` and other origins' links and forms left to the browser, as
-    /// is a boosted link whose response isn't HTML; and focus moved to
+    /// `/assets/`, other origins and other tabs (`target`, a button's
+    /// `formaction`/`formtarget`) left to the browser, as is a boosted link
+    /// whose response isn't HTML; and focus moved to
     /// `<main>` after a boosted swap, unless something else (`autofocus`)
     /// has it.
     #[must_use]

@@ -487,6 +487,7 @@ mod tests {
         // Sherwood's additions: what not to boost, non-page responses, focus.
         for hook in [
             "htmx:beforeProcessNode",
+            "formaction",
             "htmx:beforeSwap",
             "htmx:afterSettle",
         ] {

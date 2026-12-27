@@ -377,9 +377,10 @@ Two ways to use htmx, used together:
 - `includeIndicatorStyles: false`: htmx otherwise injects a `<style>`,
   which a strict `style-src` blocks on every page.
 - Not boosting what htmx can't swap in: downloads, `/assets/` files, other
-  origins' links and forms (htmx would fetch them as text, or refuse them
-  and leave a dead click); a boosted link whose response isn't HTML is
-  loaded normally.
+  origins and other tabs, a submit button's `formaction`/`formtarget`
+  included (htmx would fetch them as text, refuse them and leave a dead
+  click, or swap them into this tab); a boosted link whose response isn't
+  HTML is loaded normally.
 - `responseHandling` swaps every 4xx and 5xx: htmx 2 ignores them by
   default, so under boost a form re-rendered with errors, a failed login
   (401, the guestbook's), a 404 or a 429 would silently do nothing. Every
@@ -388,7 +389,7 @@ Two ways to use htmx, used together:
 - Focus after a boosted swap: a real load resets focus and is announced by
   screen readers; a swap isn't. Move focus to `<main>` after each boosted
   swap, unless the page focused something itself (`autofocus`); htmx keeps
-  the `<title>` in sync. Drizzle draws no ring on `[tabindex="-1"]`
+  the `<title>` in sync. Drizzle draws no ring on `main[tabindex="-1"]`
   (thombruce/drizzle#7).
 
 **For item 3:** error responses are swapped for fragment requests too, so a

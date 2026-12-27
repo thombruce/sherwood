@@ -1,39 +1,62 @@
 // Sherwood's additions to htmx (`Site::htmx`).
 
-// Boost only what htmx can swap in. A download, one of the site's assets (a
-// PDF, an image) or another origin's link or form would be fetched as text,
-// or refused (htmx only requests its own origin), leaving a dead click; a
-// browser handles them as it would without htmx.
+// What a browser should handle as it would without htmx: a download, one of
+// the site's assets (a PDF, an image), another origin (htmx would fetch it
+// as text, or refuse it and leave a dead click), or a new tab or frame.
+function leaveToBrowser(url, target) {
+  let resolved;
+  try {
+    resolved = new URL(url, location.href);
+  } catch {
+    return false;
+  }
+  return (
+    resolved.origin !== location.origin ||
+    resolved.pathname.startsWith("/assets/") ||
+    (target !== "" && target !== "_self")
+  );
+}
+
+// Unboost such links and forms as htmx processes them, on load and in
+// swapped content.
 document.addEventListener("htmx:beforeProcessNode", (event) => {
   const elt = event.target;
-  const url = elt instanceof HTMLAnchorElement ? elt.getAttribute("href")
-    : elt instanceof HTMLFormElement ? elt.getAttribute("action")
-    : null;
-  if (url === null) return;
-  let target;
-  try {
-    target = new URL(url, location.href);
-  } catch {
-    return;
+  let exempt = false;
+  if (elt instanceof HTMLAnchorElement) {
+    const href = elt.getAttribute("href");
+    exempt = href !== null && (elt.hasAttribute("download") || leaveToBrowser(href, elt.target));
+  } else if (elt instanceof HTMLFormElement) {
+    const action = elt.getAttribute("action");
+    exempt = leaveToBrowser(action === null ? location.href : action, elt.target);
   }
-  if (
-    elt.hasAttribute("download") ||
-    target.origin !== location.origin ||
-    target.pathname.startsWith("/assets/")
-  ) {
-    elt.setAttribute("hx-boost", "false");
-  }
+  if (exempt) elt.setAttribute("hx-boost", "false");
 });
+
+// A submit button can send its form elsewhere (`formaction`, `formtarget`).
+// htmx listens on the form, so stopping the event on its way there leaves
+// the submit to the browser.
+document.addEventListener(
+  "submit",
+  (event) => {
+    const button = event.submitter;
+    if (!button) return;
+    const action = button.getAttribute("formaction");
+    const target = button.getAttribute("formtarget");
+    if (action === null && target === null) return;
+    if (leaveToBrowser(action ?? location.href, target ?? "")) event.stopPropagation();
+  },
+  true,
+);
 
 // A boosted link whose response isn't a page (a route serving JSON or a
 // file): let the browser load it instead of swapping its bytes in.
 document.addEventListener("htmx:beforeSwap", (event) => {
-  const { boosted, xhr, requestConfig } = event.detail;
-  if (!boosted || requestConfig.verb !== "get") return;
+  const { boosted, shouldSwap, xhr, requestConfig, pathInfo } = event.detail;
+  if (!shouldSwap || !boosted || requestConfig.verb !== "get") return;
   const type = xhr.getResponseHeader("Content-Type") || "";
   if (type.startsWith("text/html")) return;
   event.detail.shouldSwap = false;
-  location.href = xhr.responseURL;
+  location.href = xhr.responseURL + (pathInfo.anchor ? `#${pathInfo.anchor}` : "");
 });
 
 // After a boosted swap, move focus to the new page's <main>, as a real page
