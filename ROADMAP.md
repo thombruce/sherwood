@@ -309,7 +309,10 @@ of `cd` paths is a cheap extra, since every path is known.
   and paths.
 - **Released additively** (0.10.2); no break was needed.
 
-### 8. Interactivity: site assets and htmx
+### 8. Interactivity: site assets and htmx ✅
+
+Released in 0.11.0 (#44–#47); Waymark is its first app. 0.11.1 added
+Markdown task lists, styled by drizzle-css 0.1.11's checklist rule.
 
 Pages are server-rendered and every action is a form post and a full reload.
 That holds for the guestbook, but an app like a todo list (mark done, add,
@@ -341,7 +344,7 @@ Two ways to use htmx, used together:
 additive; item 4 can refuse posts that worked before, which a patch
 release mustn't do silently):
 
-1. **Site assets** ✅ (unreleased). `Site::assets(&ASSETS)`: an `include_dir!` of the
+1. **Site assets** ✅ (0.11.0). `Site::assets(&ASSETS)`: an `include_dir!` of the
    site's own files (JS, CSS, images, fonts), served under `/assets/…`,
    fingerprinted as `/style.css` is (`immutable` at the current
    fingerprint, `no-cache` otherwise); `Content::asset_href(path)` links
@@ -352,13 +355,13 @@ release mustn't do silently):
    body is deferred anyway. No bundler; plain ES modules and vendored
    libraries (htmx, SortableJS) served from the site's origin, which also
    permits a strict `script-src 'self'`.
-2. **`Site::htmx()`** ✅ (unreleased), opt-in: serves a vendored,
+2. **`Site::htmx()`** ✅ (0.11.0), opt-in: serves a vendored,
    fingerprinted htmx (2.0.11; 4.x is still `next` on npm) at `/htmx.js`,
    adds the script and `hx-boost` to the page frame, adds `Vary:
    HX-Request`, and sets safe defaults (below). Checked in a browser on the
    guestbook: boosted links, form errors, sign-in redirects, the frame
    hook, Back and a 404.
-3. **An `Htmx` extractor** ✅ (unreleased) over the request headers, whose
+3. **An `Htmx` extractor** ✅ (0.11.0) over the request headers, whose
    `fragment()` tells a handler to return a fragment rather than a
    redirect. A boosted request also sends `HX-Request`, so "fragment"
    means `HX-Request` without `HX-Boosted` (or a history restore);
@@ -371,7 +374,7 @@ release mustn't do silently):
    429 is a line of text, so it only gets `HX-Reswap: innerHTML`: the
    message replaces the target's contents and the page stays. Both send
    `HX-Reselect: unset` (an inherited `hx-select` would empty them).
-4. **Cross-origin protection by default** ✅ (unreleased; finding 3),
+4. **Cross-origin protection by default** ✅ (0.11.0; finding 3),
    opt-out for APIs (`Site::allow_cross_origin(path)`). The guestbook's
    check, on every registered route's `MethodRouter` (content is
    GET-only), outside the route's rate limit so a forged post doesn't
@@ -541,8 +544,9 @@ Open:
    sites need more.
 5. **Never deployed.** The guestbook has only run locally, so a Fly volume
    for SQLite, `TRUSTED_PROXY_HEADER` with real traffic, and SSH behind Fly's
-   proxy (step 6 part 3) are untested against an app. Deploying it, even
-   briefly, would close that.
+   proxy (step 6 part 3) are untested against an app. The guestbook won't
+   be deployed; the first app that is (Waymark, once it has accounts) closes
+   this.
 
 Resolved: registered routes couldn't join the nav (`Site::nav`, alpha.4);
 Drizzle flagged untouched required fields and lost server-side errors
