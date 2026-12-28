@@ -24,7 +24,7 @@ include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
 axum = "0.8.9"
 # Caret range: any compatible 0.1.x, so a Drizzle patch release (or a local
 # [patch] to ../drizzle) needs no change here.
-drizzle-css = "0.1.10"
+drizzle-css = "0.1.11"
 # Per-client rate limiting (ROADMAP.md step 6); jitter unused.
 governor = { version = "0.10", default-features = false, features = ["std", "dashmap", "quanta"] }
 include_dir = "0.7.4"

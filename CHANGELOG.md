@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Markdown task lists: `- [ ] item` and `- [x] done` render as a disabled
+  checkbox first in the item (which drizzle-css 0.1.11 styles as a
+  checklist, without bullets) and as `☐`/`☑` over SSH. Content that
+  literally began a list item with `[ ]` or `[x]` now shows a checkbox.
+- Guide: a Theming page (re-theming Drizzle from a site stylesheet, dark
+  mode, the patterns it recognises by structure, icons), and task lists
+  in the Content page.
+
+### Changed
+
+- Requires drizzle-css 0.1.11: checklists, icons sized to the text, and
+  quiet icon-only buttons.
+
 ## [0.11.0] - 2026-12-27
 
 Interactivity (ROADMAP step 8): a site's own files, htmx, and
