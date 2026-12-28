@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-28
+
 ### Added
 
 - Markdown task lists: `- [ ] item` and `- [x] done` render as a disabled
