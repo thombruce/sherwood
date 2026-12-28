@@ -778,9 +778,9 @@ dependencies = [
 
 [[package]]
 name = "drizzle-css"
-version = "0.1.12"
+version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "252bf9865b8650d77cb1776c86244285c02fe9de027aaea8eb9249c1e5695d80"
+checksum = "0cb77382aa6723052afb66800fbe6c7cc23eb327e24d7eacf2909a864451c624"
 
 [[package]]
 name = "dunce"
