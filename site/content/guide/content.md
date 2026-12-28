@@ -16,6 +16,18 @@ content/blog/hello.md   → /blog/hello
 
 Names are lowercase letters, digits, and hyphens. `_`- and `.`-prefixed entries and non-Markdown files are ignored.
 
+Pages are [CommonMark](https://commonmark.org), plus task lists:
+
+```markdown
+- [x] Write the post
+- [ ] Publish it
+```
+
+They render as a checklist on the web (Drizzle drops the bullets for a list whose items start with a checkbox; keep the list tight, without blank lines between items, or the bullets stay) and as ☑/☐ over SSH:
+
+- [x] Write the post
+- [ ] Publish it
+
 ## Frontmatter
 
 Frontmatter is optional flat `key: value` between `---` lines. The built-in keys:

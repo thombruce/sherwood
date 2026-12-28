@@ -716,7 +716,9 @@ fn first_h1(body: &str) -> Option<String> {
 // line breaks as spaces); None if there's no paragraph.
 fn first_paragraph(body: &str) -> Option<String> {
     let body = strip_leading_h1(body);
-    let mut events = Parser::new(&body);
+    // The pages' parser, so a task list's box is a marker (dropped below),
+    // not a literal "[ ]" in the summary.
+    let mut events = crate::markdown::parser(&body);
     events.find(|e| matches!(e, Event::Start(Tag::Paragraph)))?;
     let text: String = events
         .take_while(|e| !matches!(e, Event::End(TagEnd::Paragraph)))
@@ -1304,6 +1306,11 @@ mod tests {
             Some("A git worktree companion: git.")
         );
         assert_eq!(first_paragraph("# Only a title\n"), None);
+        // A loose task list's first item is a paragraph; its box isn't text.
+        assert_eq!(
+            first_paragraph("- [ ] Paint the ceiling\n\n- [x] Milk\n").as_deref(),
+            Some("Paint the ceiling")
+        );
     }
 
     #[test]

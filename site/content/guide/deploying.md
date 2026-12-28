@@ -1,6 +1,6 @@
 ---
 title: Deploying
-order: 5
+order: 6
 ---
 # Deploying
 
