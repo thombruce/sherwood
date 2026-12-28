@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Markdown task lists: `- [ ] item` and `- [x] done` render as a disabled
   checkbox first in the item (which drizzle-css 0.1.11 styles as a
-  checklist, without bullets) and as `☐`/`☑` over SSH. Content that
+  checklist, without bullets, when the list is tight; a loose list's
+  checkbox sits in a paragraph and keeps its bullet) and as `☐`/`☑` over
+  SSH. Listing summaries drop the box too. Content that
   literally began a list item with `[ ]` or `[x]` now shows a checkbox.
 - Guide: a Theming page (re-theming Drizzle from a site stylesheet, dark
   mode, the patterns it recognises by structure, icons), and task lists

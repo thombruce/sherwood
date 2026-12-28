@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html::push_html};
 // CommonMark plus task lists (`- [ ] item`, `- [x] done`), which render as a
 // disabled checkbox first in the item: the shape Drizzle styles as a
 // checklist.
-fn parser(markdown: &str) -> Parser<'_> {
+pub(crate) fn parser(markdown: &str) -> Parser<'_> {
     Parser::new_ext(markdown, Options::ENABLE_TASKLISTS)
 }
 
@@ -71,5 +71,13 @@ mod tests {
         assert!(!out.contains("[ ]"), "{out}");
         let out = text(markdown);
         assert_eq!(out, "- ☐ Write tests\n- ☑ Build bundler\n- plain");
+        // A loose list (blank lines between items) wraps each item in a
+        // paragraph, checkbox included; still a checkbox, never "[ ]".
+        let loose = html("- [ ] Write tests\n\n- [x] Build bundler");
+        assert!(
+            loose.contains("<li>\n<p><input disabled=\"\" type=\"checkbox\"/>"),
+            "{loose}"
+        );
+        assert!(!loose.contains("[ ]"), "{loose}");
     }
 }
