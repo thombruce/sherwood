@@ -192,11 +192,13 @@ pub struct Site<S = ()> {
     // Expired sessions' hourly sweep, from `accounts`, started by `serve`.
     #[cfg(feature = "accounts")]
     sweep: Option<accounts::Sweep>,
-    // What `load` checks fit together: which SSH lookups were set, and
-    // whether `accounts` was called.
+    // What `load` checks fit together: which SSH lookups were set, and the
+    // account types `accounts` and `ssh_keys` were given.
     identity_from: Option<IdentityFrom>,
     #[cfg(feature = "accounts")]
-    with_accounts: bool,
+    accounts_type: Option<std::any::TypeId>,
+    #[cfg(feature = "accounts")]
+    keys_type: Option<std::any::TypeId>,
 }
 
 // Which of `ssh_identity` (names) and `ssh_keys` set the SSH lookup.
@@ -257,7 +259,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             sweep: None,
             identity_from: None,
             #[cfg(feature = "accounts")]
-            with_accounts: false,
+            accounts_type: None,
+            #[cfg(feature = "accounts")]
+            keys_type: None,
         }
     }
 
@@ -485,12 +489,17 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     // replace the other.
     #[cfg(feature = "accounts")]
     fn check_accounts(&self) -> Result<(), String> {
-        let keys = matches!(
-            self.identity_from,
-            Some(IdentityFrom::Keys | IdentityFrom::Both)
-        );
-        if keys && !self.with_accounts {
-            return Err("ssh_keys needs accounts: call Site::accounts too".to_owned());
+        if let Some(keys) = self.keys_type {
+            match self.accounts_type {
+                None => return Err("ssh_keys needs accounts: call Site::accounts too".to_owned()),
+                // Its page takes the signed-in account as its store's type.
+                Some(accounts) if accounts != keys => {
+                    return Err(
+                        "ssh_keys's store has another Account type than accounts' store".to_owned(),
+                    );
+                }
+                Some(_) => {}
+            }
         }
         if self.identity_from == Some(IdentityFrom::Both) {
             return Err(

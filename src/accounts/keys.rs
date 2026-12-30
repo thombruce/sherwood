@@ -29,6 +29,7 @@ pub struct Key {
 }
 
 impl Key {
+    /// A key as the site's table has it: its id, and its fingerprint.
     #[must_use]
     pub fn new(id: i64, fingerprint: impl Into<String>) -> Self {
         Self {
@@ -38,6 +39,7 @@ impl Key {
         }
     }
 
+    /// When it was linked, as the page should say it ("30 Dec").
     #[must_use]
     pub fn added(mut self, when: impl Into<String>) -> Self {
         self.added = Some(when.into());
@@ -100,6 +102,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// removed meanwhile included.
     #[must_use]
     pub fn ssh_keys<St: KeyStore>(mut self, store: St) -> Self {
+        self.keys_type = Some(std::any::TypeId::of::<St::Account>());
         self.identity_from = Some(crate::IdentityFrom::and(
             self.identity_from,
             crate::IdentityFrom::Keys,

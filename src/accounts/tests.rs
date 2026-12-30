@@ -87,8 +87,11 @@ impl super::KeyStore for Users {
         if keys.iter().any(|k| k.2 == key.fingerprint()) {
             return Ok(Inserted::Taken);
         }
-        let id = i64::try_from(keys.len())
-            .unwrap_or(i64::MAX)
+        let id = keys
+            .iter()
+            .map(|k| k.0)
+            .max()
+            .unwrap_or(0)
             .saturating_add(1);
         keys.push((id, account, key.fingerprint().to_owned()));
         drop(keys);
@@ -844,6 +847,69 @@ fn ssh_keys_fits_with_accounts_and_alone() {
         err(Site::new(&FIXTURES).accounts(accounts()).ssh_keys(users())),
         ""
     );
+    let other = Site::new(&FIXTURES)
+        .accounts(accounts())
+        .ssh_keys(Other::default());
+    assert!(err(other).contains("another Account type"));
+}
+
+// A store of another account type (the same accounts, as `Visitor`s), for
+// `ssh_keys` given another store than `accounts`.
+#[derive(Clone, Debug)]
+struct Visitor(User);
+
+impl Account for Visitor {
+    fn id(&self) -> i64 {
+        self.0.id
+    }
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+    fn password_hash(&self) -> &str {
+        &self.0.hash
+    }
+}
+
+#[derive(Clone, Default)]
+struct Other(Users);
+
+impl Store for Other {
+    type Account = Visitor;
+    type Error = std::convert::Infallible;
+    async fn by_id(&self, id: i64) -> Result<Option<Visitor>, Self::Error> {
+        Ok(self.0.by_id(id).await?.map(Visitor))
+    }
+    async fn by_name(&self, name: &str) -> Result<Option<Visitor>, Self::Error> {
+        Ok(self.0.by_name(name).await?.map(Visitor))
+    }
+    async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<Visitor>, Self::Error> {
+        Ok(match self.0.insert(name, hash).await? {
+            Inserted::Made(user) => Inserted::Made(Visitor(user)),
+            Inserted::Taken => Inserted::Taken,
+        })
+    }
+    async fn set_password_hash(&self, name: &str, hash: &str) -> Result<bool, Self::Error> {
+        self.0.set_password_hash(name, hash).await
+    }
+}
+
+impl super::KeyStore for Other {
+    async fn by_fingerprint(&self, fingerprint: &str) -> Result<Option<Visitor>, Self::Error> {
+        Ok(self.0.by_fingerprint(fingerprint).await?.map(Visitor))
+    }
+    async fn link_key(
+        &self,
+        account: i64,
+        key: &crate::SshKey,
+    ) -> Result<Inserted<super::Key>, Self::Error> {
+        self.0.link_key(account, key).await
+    }
+    async fn keys(&self, account: i64) -> Result<Vec<super::Key>, Self::Error> {
+        self.0.keys(account).await
+    }
+    async fn unlink_key(&self, account: i64, key: i64) -> Result<bool, Self::Error> {
+        self.0.unlink_key(account, key).await
+    }
 }
 
 // Without `ssh_keys`, the nav doesn't link a keys page; with it, a key's

@@ -39,8 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `link_key`, `keys` of `Key::new(id, fingerprint)` and an optional
   `.added(…)` date, `unlink_key`), checked by
   `sherwood::testing::keys_contract`. `load` refuses `ssh_keys` without
-  `accounts`, or with `ssh_identity` too. `/keys` lists an account's keys, with Remove, and
-  the nav's account line links it.
+  `accounts` (or with another `Account` type), or with `ssh_identity`
+  too. `/keys` lists an account's keys, with Remove, and the nav's account
+  line links it.
 
 ## [0.11.2] - 2026-12-30
 

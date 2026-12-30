@@ -165,6 +165,7 @@ CREATE TABLE ssh_keys (
 ```
 
 ```rust
+use sherwood::SshKey;
 use sherwood::accounts::{Inserted, Key, KeyStore};
 
 impl KeyStore for Pool {
