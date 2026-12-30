@@ -22,6 +22,16 @@ include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]
 axum = "0.8.9"
+# The `accounts` feature's: sessions (tower-sessions, axum-login, kept out of
+# the public API but for `SessionStore`), argon2 (password-auth), the
+# session's digest of a hash (sha2), forms (serde), `next` (form_urlencoded).
+async-trait = { version = "0.1", optional = true }
+axum-login = { version = "0.19", optional = true }
+form_urlencoded = { version = "1", optional = true }
+password-auth = { version = "2", optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+sha2 = { version = "0.10", optional = true }
+tower-sessions = { version = "0.15", optional = true }
 # Caret range: any compatible 0.1.x, so a Drizzle patch release (or a local
 # [patch] to ../drizzle) needs no change here.
 drizzle-css = "0.1.11"
@@ -77,8 +87,25 @@ all-features = true
 # `sherwood::testing`: requests as a browser sends them, for sites' router
 # tests (enable it in dev-dependencies).
 testing = []
+# `sherwood::accounts`: signing in by name and password, over the site's own
+# tables (`Site::accounts`).
+accounts = [
+    "dep:async-trait",
+    "dep:axum-login",
+    "dep:form_urlencoded",
+    "dep:password-auth",
+    "dep:serde",
+    "dep:sha2",
+    "dep:tower-sessions",
+]
 
 [dev-dependencies]
 # Paused time, so the screen-timeout test needn't wait 10 seconds.
 tokio = { version = "1.53.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }
+# An in-memory session store, for the accounts tests.
+tower-sessions = { version = "0.15", features = ["memory-store"] }
+
+# Argon2 optimised in dev too, so the accounts tests' logins don't crawl.
+[profile.dev.package.argon2]
+opt-level = 3

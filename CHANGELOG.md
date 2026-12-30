@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sherwood::accounts`, behind the `accounts` feature: signing in by name and
+  password, over the site's own tables. The site implements `Account` on its
+  model and `Store` (four queries) on its database. `Site::accounts(Accounts::new(store,
+  session_store))` then gives:
+  - `/login` and `/logout`;
+  - sessions in a `__Host-id` cookie, kept for 30 days of inactivity, a new
+    session id at every login, and saved only while they exist, so a logout
+    holds against requests in flight;
+  - argon2 checks capped at 4 at once, taking as long for an unknown name;
+  - a digest of the hash in sessions, never the hash itself;
+  - a login limit of 5 a minute;
+  - the nav's account line, an outage page, and an hourly sweep of expired
+    sessions.
+
+  Routes take `signed_in(…)` (a guard, like `Action::signed_in`), and
+  handlers take `SignedIn<User>` or `Option<SignedIn<User>>`. `SignUp` is
+  for a site's own sign-up route, and `accounts::cli` runs `add-user` and
+  `set-password`. `sherwood::testing::sign_in` and `accounts_contract` (a
+  store checked against what Sherwood relies on) are there for tests. The
+  guide's Accounts page has the details.
+
 ## [0.11.2] - 2026-12-30
 
 ### Added

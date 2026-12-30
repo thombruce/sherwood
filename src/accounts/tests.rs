@@ -1,0 +1,492 @@
+#![allow(clippy::panic_in_result_fn)]
+// Accounts through a whole site: an in-memory `Store` (which keeps the
+// contract) and session store, standing in for a site's database.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing;
+use include_dir::{Dir, include_dir};
+use tokio::sync::Mutex;
+use tower::ServiceExt as _;
+use tower_sessions::session::{Id, Record};
+use tower_sessions::session_store::{self, SessionStore};
+use tower_sessions::{ExpiredDeletion, MemoryStore};
+
+use super::{Account, Accounts, Inserted, SignUp, SignedIn, SignedUp, Store, cli, signed_in};
+use crate::Site;
+use crate::testing::{
+    BoxError, accounts_contract, body_string, get, get_builder, htmx, post, post_builder, sign_in,
+};
+
+static FIXTURES: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures-accounts");
+
+const PASSWORD: &str = "correct horse";
+// Hashed once: argon2 is slow by design.
+static HASH: LazyLock<String> = LazyLock::new(|| password_auth::generate_hash(PASSWORD));
+
+#[derive(Clone, Debug)]
+struct User {
+    id: i64,
+    name: String,
+    hash: String,
+}
+
+impl Account for User {
+    fn id(&self) -> i64 {
+        self.id
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn password_hash(&self) -> &str {
+        &self.hash
+    }
+}
+
+#[derive(Clone, Default)]
+struct Users(Arc<Mutex<Vec<User>>>);
+
+impl Store for Users {
+    type Account = User;
+    type Error = std::convert::Infallible;
+
+    async fn by_id(&self, id: i64) -> Result<Option<User>, Self::Error> {
+        Ok(self.0.lock().await.iter().find(|u| u.id == id).cloned())
+    }
+
+    async fn by_name(&self, name: &str) -> Result<Option<User>, Self::Error> {
+        let users = self.0.lock().await;
+        Ok(users
+            .iter()
+            .find(|u| u.name.eq_ignore_ascii_case(name))
+            .cloned())
+    }
+
+    async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<User>, Self::Error> {
+        let mut users = self.0.lock().await;
+        if users.iter().any(|u| u.name.eq_ignore_ascii_case(name)) {
+            return Ok(Inserted::Taken);
+        }
+        let id = i64::try_from(users.len())
+            .unwrap_or(i64::MAX)
+            .saturating_add(1);
+        let user = User {
+            id,
+            name: name.to_owned(),
+            hash: hash.to_owned(),
+        };
+        users.push(user.clone());
+        drop(users);
+        Ok(Inserted::Made(user))
+    }
+
+    async fn set_password_hash(&self, name: &str, hash: &str) -> Result<bool, Self::Error> {
+        let mut users = self.0.lock().await;
+        let user = users.iter_mut().find(|u| u.name.eq_ignore_ascii_case(name));
+        let found = user.map(|u| hash.clone_into(&mut u.hash)).is_some();
+        drop(users);
+        Ok(found)
+    }
+}
+
+// Memory sessions that can be taken down, as a database can.
+#[derive(Clone, Debug, Default)]
+struct Sessions {
+    store: MemoryStore,
+    down: Arc<AtomicBool>,
+}
+
+impl Sessions {
+    fn check(&self) -> session_store::Result<()> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(session_store::Error::Backend("down".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SessionStore for Sessions {
+    async fn create(&self, record: &mut Record) -> session_store::Result<()> {
+        self.check()?;
+        self.store.create(record).await
+    }
+    async fn save(&self, record: &Record) -> session_store::Result<()> {
+        self.check()?;
+        self.store.save(record).await
+    }
+    async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
+        self.check()?;
+        self.store.load(id).await
+    }
+    async fn delete(&self, id: &Id) -> session_store::Result<()> {
+        self.check()?;
+        self.store.delete(id).await
+    }
+}
+
+#[async_trait]
+impl ExpiredDeletion for Sessions {
+    async fn delete_expired(&self) -> session_store::Result<()> {
+        Ok(())
+    }
+}
+
+// A site with accounts: `/mine` for the signed in (its account's name),
+// `/hello` for anyone (a name if signed in), `/sign-up` open; and ada.
+async fn site() -> Result<(Router, Users, Sessions), BoxError> {
+    let users = Users::default();
+    users.insert("ada", &HASH).await?;
+    let sessions = Sessions::default();
+    let site =
+        Site::new(&FIXTURES)
+            .accounts(Accounts::new(users.clone(), sessions.clone()).home("/mine"))
+            .route(
+                "/mine",
+                signed_in(
+                    routing::get(|SignedIn(user): SignedIn<User>| async move { user.name }).post(
+                        |SignedIn(user): SignedIn<User>| async move {
+                            format!("posted by {}", user.name)
+                        },
+                    ),
+                ),
+            )
+            .route(
+                "/hello",
+                routing::get(|user: Option<SignedIn<User>>| async move {
+                    user.map_or_else(
+                        || "hello".to_owned(),
+                        |SignedIn(user)| format!("hello {}", user.name),
+                    )
+                }),
+            )
+            .route(
+                "/sign-up",
+                axum::routing::post(
+                    |sign_up: SignUp<Users>,
+                     axum::Form(form): axum::Form<Vec<(String, String)>>| async move {
+                        let field = |name: &str| {
+                            form.iter()
+                                .find(|(k, _)| k == name)
+                                .map_or("", |(_, v)| v.as_str())
+                                .to_owned()
+                        };
+                        match sign_up.create(&field("name"), &field("password")).await {
+                            Ok(SignedUp::Made(user)) => {
+                                format!("made {}", user.name).into_response()
+                            }
+                            Ok(SignedUp::Refused { field, message }) => (
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                format!("{field}: {message}"),
+                            )
+                                .into_response(),
+                            Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+                        }
+                    },
+                ),
+            );
+    let app = site.router(&site.load()?);
+    Ok((app, users, sessions))
+}
+
+fn location(res: &axum::response::Response) -> Option<&str> {
+    res.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+}
+
+fn with(
+    cookie: &HeaderValue,
+    builder: axum::http::request::Builder,
+) -> axum::http::request::Builder {
+    builder.header(COOKIE, cookie)
+}
+
+async fn mine(app: &Router, cookie: &HeaderValue) -> Result<StatusCode, BoxError> {
+    let req = with(cookie, get_builder("/mine")).body(axum::body::Body::empty())?;
+    Ok(app.clone().oneshot(req).await?.status())
+}
+
+// Signed out, a signed-in route's page goes to the login and comes back
+// after; a post goes back to the page it came from, if it's this site's;
+// htmx is sent there as a whole-page visit. Public routes stay public.
+#[tokio::test]
+async fn signed_out_pages_go_to_the_login() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    let res = app.clone().oneshot(get("/mine?x=1")?).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), Some("/login?next=%2Fmine%3Fx%3D1"));
+    for (from, to) in [
+        (
+            Some("https://site.test/hello?x=1"),
+            "/login?next=%2Fhello%3Fx%3D1",
+        ),
+        (Some("https://evil.example/hello"), "/login"),
+        (None, "/login"),
+    ] {
+        let mut req = htmx(post("/mine", "")?);
+        req.headers_mut()
+            .insert("host", HeaderValue::from_static("site.test"));
+        if let Some(from) = from {
+            req.headers_mut()
+                .insert("hx-current-url", HeaderValue::from_str(from)?);
+        }
+        let res = app.clone().oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let redirect = res
+            .headers()
+            .get("hx-redirect")
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(redirect, Some(to), "{from:?}");
+    }
+    let page = body_string(app.clone().oneshot(get("/hello")?).await?).await?;
+    assert_eq!(page, "hello");
+    let page = body_string(app.oneshot(get("/")?).await?).await?;
+    assert!(page.contains("Log in"), "the nav's account line: {page}");
+    Ok(())
+}
+
+// A login says only "wrong name or password", for an unknown name too, and
+// goes on to `next` if it's a path here, else home; then the account is the
+// handler's, and the nav says who.
+#[tokio::test]
+async fn logging_in_says_little_and_goes_on() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    for form in [
+        "username=ada&password=wrong+horse",
+        "username=nobody&password=correct+horse",
+    ] {
+        let res = app.clone().oneshot(post("/login", form)?).await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = body_string(res).await?;
+        assert!(page.contains("Wrong name or password."), "{page}");
+        assert!(page.contains(r#"aria-describedby="login-error""#), "{page}");
+    }
+    for (next, to) in [
+        ("%2Fhello%3Fx%3D1", "/hello?x=1"),
+        ("%2F%09%2Fevil.example", "/mine"),
+    ] {
+        let form = format!("username=ADA&password=correct+horse&next={next}");
+        let res = app.clone().oneshot(post("/login", &form)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&res), Some(to));
+    }
+    let cookie = sign_in(&app, "ada", PASSWORD).await?;
+    let req = with(&cookie, get_builder("/mine")).body(axum::body::Body::empty())?;
+    assert_eq!(body_string(app.clone().oneshot(req).await?).await?, "ada");
+    let req = with(&cookie, get_builder("/hello")).body(axum::body::Body::empty())?;
+    assert_eq!(
+        body_string(app.clone().oneshot(req).await?).await?,
+        "hello ada"
+    );
+    let req = with(&cookie, get_builder("/")).body(axum::body::Body::empty())?;
+    let page = body_string(app.clone().oneshot(req).await?).await?;
+    assert!(page.contains("Signed in as <strong>ada</strong>"), "{page}");
+    // Signed in, the login page goes straight on.
+    let req = with(&cookie, get_builder("/login?next=%2Fhello")).body(axum::body::Body::empty())?;
+    assert_eq!(location(&app.oneshot(req).await?), Some("/hello"));
+    Ok(())
+}
+
+// The cookie is the browser's tightest, and every login a new session.
+#[tokio::test]
+async fn the_session_cookie_is_tight_and_new_at_each_login() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    let res = app
+        .clone()
+        .oneshot(post("/login", "username=ada&password=correct+horse")?)
+        .await?;
+    let cookie = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    for part in [
+        "__Host-id=",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Secure",
+        "Path=/",
+        "Max-Age=",
+    ] {
+        assert!(cookie.contains(part), "{part} in {cookie}");
+    }
+    let first = sign_in(&app, "ada", PASSWORD).await?;
+    let again = {
+        let form = "username=ada&password=correct+horse";
+        let req = with(&first, post_builder("/login")).body(axum::body::Body::from(form))?;
+        let res = app.clone().oneshot(req).await?;
+        let set = res
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        HeaderValue::from_str(set.split(';').next().unwrap_or_default())?
+    };
+    assert_ne!(first, again, "a login over a login gets a new session");
+    assert_eq!(
+        mine(&app, &first).await?,
+        StatusCode::SEE_OTHER,
+        "the old one's gone"
+    );
+    assert_eq!(mine(&app, &again).await?, StatusCode::OK);
+    Ok(())
+}
+
+// Logging out ends the session; a password change ends them all.
+#[tokio::test]
+async fn logging_out_or_a_new_password_ends_sessions() -> Result<(), BoxError> {
+    let (app, users, _) = site().await?;
+    let cookie = sign_in(&app, "ada", PASSWORD).await?;
+    let req = with(&cookie, post_builder("/logout")).body(axum::body::Body::empty())?;
+    assert_eq!(location(&app.clone().oneshot(req).await?), Some("/"));
+    assert_eq!(mine(&app, &cookie).await?, StatusCode::SEE_OTHER);
+
+    let cookie = sign_in(&app, "ada", PASSWORD).await?;
+    assert_eq!(mine(&app, &cookie).await?, StatusCode::OK);
+    assert_eq!(
+        cli::run(&users, "set-password", "ada", "battery staple").await,
+        Ok("Changed ada's password (their sessions end).".to_owned())
+    );
+    assert_eq!(mine(&app, &cookie).await?, StatusCode::SEE_OTHER);
+    sign_in(&app, "ada", "battery staple").await?;
+    Ok(())
+}
+
+// A request still running when its session is deleted (a logout) doesn't
+// write it back: saving only updates a session that's there.
+#[tokio::test]
+async fn a_deleted_session_stays_deleted() -> Result<(), BoxError> {
+    let store = super::sessions::UpdateOnly::new(MemoryStore::default());
+    let mut record = Record {
+        id: Id::default(),
+        data: std::collections::HashMap::default(),
+        expiry_date: tower_sessions::cookie::time::OffsetDateTime::now_utc()
+            + tower_sessions::cookie::time::Duration::days(1),
+    };
+    store.create(&mut record).await?;
+    store.delete(&record.id).await?;
+    store.save(&record).await?;
+    assert!(store.load(&record.id).await?.is_none());
+    Ok(())
+}
+
+// With the sessions' database down, pages say so rather than an empty 500;
+// htmx gets it as the whole page.
+#[tokio::test]
+async fn an_outage_says_so() -> Result<(), BoxError> {
+    let (app, _, sessions) = site().await?;
+    let cookie = sign_in(&app, "ada", PASSWORD).await?;
+    sessions.down.store(true, Ordering::SeqCst);
+    let req = with(&cookie, get_builder("/hello")).body(axum::body::Body::empty())?;
+    let res = app.clone().oneshot(req).await?;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body_string(res).await?.contains("can't reach its database"));
+    let req = htmx(with(&cookie, get_builder("/hello")).body(axum::body::Body::empty())?);
+    let res = app.oneshot(req).await?;
+    assert_eq!(
+        res.headers()
+            .get("hx-retarget")
+            .and_then(|v| v.to_str().ok()),
+        Some("body")
+    );
+    Ok(())
+}
+
+// The commands make and change accounts, keeping the rules; and a site's
+// own sign-up makes one and signs it in.
+#[tokio::test]
+async fn accounts_are_made_by_command_or_sign_up() -> Result<(), BoxError> {
+    let (app, users, _) = site().await?;
+    assert_eq!(
+        cli::run(&users, "add-user", "cyd", PASSWORD).await,
+        Ok("Added cyd.".to_owned())
+    );
+    sign_in(&app, "cyd", PASSWORD).await?;
+    for (command, name, password, said) in [
+        ("add-user", "ADA", PASSWORD, "ADA is taken."),
+        (
+            "add-user",
+            "c d",
+            PASSWORD,
+            "Use letters, digits, - or _ in the name.",
+        ),
+        (
+            "add-user",
+            "eve",
+            "short",
+            "Use 8 to 1024 characters for the password.",
+        ),
+        ("set-password", "nobody", PASSWORD, "There's no nobody."),
+        ("rm-user", "ada", PASSWORD, cli::USAGE),
+    ] {
+        assert_eq!(
+            cli::run(&users, command, name, password).await,
+            Err(said.to_owned())
+        );
+    }
+
+    let res = app
+        .clone()
+        .oneshot(post("/sign-up", "name=Ada&password=correct+horse")?)
+        .await?;
+    assert_eq!(body_string(res).await?, "name: That name is taken.");
+    let res = app
+        .clone()
+        .oneshot(post("/sign-up", "name=eve&password=short")?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let res = app
+        .clone()
+        .oneshot(post("/sign-up", "name=eve&password=correct+horse")?)
+        .await?;
+    let set = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let cookie = HeaderValue::from_str(set.split(';').next().unwrap_or_default())?;
+    assert_eq!(body_string(res).await?, "made eve");
+    assert_eq!(mine(&app, &cookie).await?, StatusCode::OK, "signed in");
+    Ok(())
+}
+
+// The test store keeps the contract `accounts_contract` checks; and one
+// that minds case doesn't.
+#[tokio::test]
+async fn stores_are_checked_against_the_contract() -> Result<(), BoxError> {
+    #[derive(Clone, Default)]
+    struct MindsCase(Users);
+    impl Store for MindsCase {
+        type Account = User;
+        type Error = std::convert::Infallible;
+        async fn by_id(&self, id: i64) -> Result<Option<User>, Self::Error> {
+            self.0.by_id(id).await
+        }
+        async fn by_name(&self, name: &str) -> Result<Option<User>, Self::Error> {
+            let users = self.0.0.lock().await;
+            Ok(users.iter().find(|u| u.name == name).cloned())
+        }
+        async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<User>, Self::Error> {
+            self.0.insert(name, hash).await
+        }
+        async fn set_password_hash(&self, name: &str, hash: &str) -> Result<bool, Self::Error> {
+            self.0.set_password_hash(name, hash).await
+        }
+    }
+    accounts_contract(&Users::default()).await?;
+
+    let err = accounts_contract(&MindsCase::default())
+        .await
+        .err()
+        .map(|e| e.to_string());
+    assert_eq!(
+        err.as_deref(),
+        Some("by_name: a name in another case wasn't found")
+    );
+    Ok(())
+}

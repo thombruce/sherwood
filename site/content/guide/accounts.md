@@ -1,0 +1,131 @@
+---
+title: Accounts
+order: 7
+---
+# Accounts
+
+Signing in by name and password, behind the `accounts` feature. Your site keeps its own `users` table, migrations and model, and writes their storage in its own SQL. Sherwood does the rest the same way for every site:
+
+- checking passwords: argon2, at most 4 at a time, and as long for an unknown name;
+- sessions and their cookie (`__Host-id`, 30 days of inactivity);
+- `/login` and `/logout`, with logins limited to 5 a minute per client;
+- the guard on routes, and the signed-in account in your handlers;
+- the nav's account line;
+- the account commands.
+
+Who may sign up, and what an account may see or change, stay your site's.
+
+```toml
+[dependencies]
+sherwood = { version = "0.12", features = ["accounts"] }
+tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] } # or "sqlite"
+```
+
+## Your table and model
+
+Names are unique ignoring case. The hash is `password-auth`'s, which Sherwood makes.
+
+```sql
+-- Postgres
+CREATE EXTENSION IF NOT EXISTS citext;
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    username CITEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL
+);
+-- SQLite: username TEXT NOT NULL UNIQUE COLLATE NOCASE
+```
+
+```rust
+#[derive(Clone)]
+pub struct User { id: i64, username: String, password_hash: String }
+
+impl sherwood::accounts::Account for User {
+    fn id(&self) -> i64 { self.id }
+    fn name(&self) -> &str { &self.username }
+    fn password_hash(&self) -> &str { &self.password_hash }
+}
+```
+
+## Your store
+
+Implement `Store` on your pool. Each method is one query. `by_name` must ignore case, and `insert` must say `Taken` for a name already used in any case.
+
+```rust
+use sherwood::accounts::{Inserted, Store};
+
+impl Store for Pool {
+    type Account = User;
+    type Error = sqlx::Error;
+
+    async fn by_id(&self, id: i64) -> Result<Option<User>, sqlx::Error> {
+        sqlx::query_as!(User, "SELECT id, username::text AS \"username!\", password_hash FROM users WHERE id = $1", id)
+            .fetch_optional(self).await
+    }
+    async fn by_name(&self, name: &str) -> Result<Option<User>, sqlx::Error> { /* … WHERE username = $1::text::citext */ }
+    async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<User>, sqlx::Error> {
+        match /* INSERT … RETURNING */ {
+            Ok(user) => Ok(Inserted::Made(user)),
+            Err(sqlx::Error::Database(err)) if err.is_unique_violation() => Ok(Inserted::Taken),
+            Err(err) => Err(err),
+        }
+    }
+    async fn set_password_hash(&self, name: &str, hash: &str) -> Result<bool, sqlx::Error> { /* UPDATE … rows_affected() > 0 */ }
+}
+```
+
+`sherwood::testing::accounts_contract(&pool)` checks your store against your real database. Run it in a test.
+
+## Wiring it up
+
+```rust
+use sherwood::accounts::{Accounts, SignedIn, signed_in};
+
+let sessions = PostgresStore::new(pool.clone());
+sessions.migrate().await?;                         // its own table
+Site::with_state(&CONTENT, pool.clone())
+    .accounts(Accounts::new(pool.clone(), sessions).home("/todos"))
+    .route("/todos", signed_in(get(todos::show)))  // signed in only
+    .route("/book", get(book::show))               // anyone
+    .serve()
+    .await?;
+
+async fn show(SignedIn(user): SignedIn<User>) -> Response { /* user's own */ }
+async fn book(user: Option<SignedIn<User>>) -> Response { /* signed in or not */ }
+```
+
+When someone signed out opens a `signed_in` page, it goes to `/login` and comes back afterwards. A post goes back to the page it was posted from. htmx requests are sent to the login as a whole-page visit. Login takes a `next` only if it's a path on your site.
+
+## Making accounts
+
+To keep sign-up closed, run the commands from your `main`. The password comes from standard input:
+
+```rust
+if let [command, name] = args.as_slice() {
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password)?;
+    println!("{}", sherwood::accounts::cli::run(&pool, command, name, password.trim_end()).await?);
+}
+```
+
+```sh
+read -rs pw && printf '%s' "$pw" | mysite add-user ada
+```
+
+`set-password NAME` changes a password and signs that account's sessions out.
+
+For open sign-up, write your own route and use `SignUp`. It checks the name (3–30 letters, digits, `-` or `_`) and the password (8–1024 characters), stores the account, and signs it in:
+
+```rust
+async fn sign_up(sign_up: SignUp<Pool>, Form(form): Form<NewAccount>) -> Response {
+    match sign_up.create(&form.name, &form.password).await {
+        Ok(SignedUp::Made(_)) => Redirect::to("/book").into_response(),
+        Ok(SignedUp::Refused { field, message }) => /* the form, `field` marked */,
+        Err(err) => /* a 500 */,
+    }
+}
+```
+
+## Testing
+
+`sherwood::testing::sign_in(&app, "ada", password)` logs in through the form and returns the session's `Cookie` header, to add to the requests that follow.

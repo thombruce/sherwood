@@ -1,0 +1,61 @@
+//! The account commands: `add-user NAME` and `set-password NAME`.
+//!
+//! For a site to run from its `main` when sign-up is closed (or for an
+//! admin's reset), the password read from standard input, so it stays out of
+//! the shell's history:
+//!
+//! ```text
+//! read -rs pw && printf '%s' "$pw" | mysite add-user ada
+//! ```
+
+use super::rules::{check_name, check_password};
+use super::{Inserted, Store, backend};
+
+/// The commands `run` takes.
+pub const COMMANDS: [&str; 2] = ["add-user", "set-password"];
+
+/// What to print for a command it doesn't know.
+pub const USAGE: &str = "usage: [add-user NAME | set-password NAME] (the password on stdin)";
+
+/// Runs `command` for `name` with `password`: what to say when it's done.
+///
+/// # Errors
+/// Why it isn't: a name or password refused, a name taken or unknown, the
+/// store failing, or an unknown command.
+pub async fn run<St: Store>(
+    store: &St,
+    command: &str,
+    name: &str,
+    password: &str,
+) -> Result<String, String> {
+    if !COMMANDS.contains(&command) {
+        return Err(USAGE.to_owned());
+    }
+    if command == "add-user" {
+        check_name(name)?;
+    }
+    check_password(password)?;
+    let hash = backend::hash(password)
+        .await
+        .map_err(|err| err.to_string())?;
+    if command == "add-user" {
+        match store
+            .insert(name, &hash)
+            .await
+            .map_err(|err| err.to_string())?
+        {
+            Inserted::Made(_) => Ok(format!("Added {name}.")),
+            Inserted::Taken => Err(format!("{name} is taken.")),
+        }
+    } else {
+        let changed = store
+            .set_password_hash(name, &hash)
+            .await
+            .map_err(|err| err.to_string())?;
+        if changed {
+            Ok(format!("Changed {name}'s password (their sessions end)."))
+        } else {
+            Err(format!("There's no {name}."))
+        }
+    }
+}
