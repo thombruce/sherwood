@@ -18,6 +18,7 @@
 
 mod backend;
 pub mod cli;
+mod keys;
 mod rules;
 mod sessions;
 mod web;
@@ -40,6 +41,7 @@ use tower_sessions::{ExpiredDeletion, SessionStore};
 
 use crate::Site;
 pub use backend::Error;
+pub use keys::{Key, KeyStore};
 pub use rules::{check_name, check_password};
 pub use web::{Field, SignUp, SignedUp};
 

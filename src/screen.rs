@@ -1,5 +1,6 @@
 //! Terminal versions of registered routes, for the SSH frontend.
 
+use std::any::Any;
 use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
@@ -19,9 +20,22 @@ pub struct ScreenContext<S = ()> {
     pub state: S,
     /// The site's loaded content.
     pub content: Arc<Content>,
-    /// Who's visiting, if their SSH key is linked (`Site::ssh_identity`):
-    /// the name the site's lookup returned. None for an anonymous visitor.
+    /// Who's visiting, if their SSH key is linked (`Site::ssh_identity`, or
+    /// `Site::ssh_keys`): the name they're known by. None for an anonymous
+    /// visitor.
     pub user: Option<String>,
+    // Their account, with `Site::ssh_keys`: `account()`.
+    pub(crate) account: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl<S> ScreenContext<S> {
+    /// The visitor's account, the site's own model (`ctx.account::<User>()`),
+    /// if their key is linked to one (`Site::ssh_keys`). Name your own type:
+    /// any other finds no one.
+    #[must_use]
+    pub fn account<A: Clone + 'static>(&self) -> Option<A> {
+        self.account.as_ref()?.downcast_ref::<A>().cloned()
+    }
 }
 
 type Loaded = Result<Text<'static>, String>;
@@ -175,6 +189,7 @@ mod tests {
             state: (),
             content: content(),
             user: None,
+            account: None,
         };
         let text = load(&hangs, "/slow", ctx).await;
         assert_eq!(started.elapsed(), TIMEOUT, "cut off at the timeout");

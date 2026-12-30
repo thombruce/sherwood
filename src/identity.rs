@@ -1,5 +1,6 @@
 //! Who an SSH visitor is, from the public key they authenticate with.
 
+use std::any::Any;
 use std::fmt::{self, Display};
 use std::future::Future;
 use std::pin::Pin;
@@ -57,12 +58,21 @@ impl SshKey {
     }
 }
 
-type Found = Result<Option<String>, String>;
+// Who an SSH visitor is: the name they're known by, and, with accounts
+// (`Site::ssh_keys`), their account, for `ScreenContext::account`.
+#[derive(Clone)]
+pub struct Identified {
+    pub name: String,
+    pub account: Option<Arc<dyn Any + Send + Sync>>,
+}
 
-// The site's lookup from its state and a verified key to a name, boxed.
+type Found = Result<Option<Identified>, String>;
+
+// The site's lookup from its state and a verified key to who holds it, boxed.
 pub type IdentityFn<S> =
     Arc<dyn Fn(S, SshKey) -> Pin<Box<dyn Future<Output = Found> + Send>> + Send + Sync>;
 
+// `Site::ssh_identity`'s: a lookup to a name.
 pub fn boxed<S, F, Fut, E>(identify: F) -> IdentityFn<S>
 where
     F: Fn(S, SshKey) -> Fut + Send + Sync + 'static,
@@ -71,7 +81,13 @@ where
 {
     Arc::new(move |state, key| {
         let finding = identify(state, key);
-        Box::pin(async move { finding.await.map_err(|err| err.to_string()) })
+        Box::pin(async move {
+            let name = finding.await.map_err(|err| err.to_string())?;
+            Ok(name.map(|name| Identified {
+                name,
+                account: None,
+            }))
+        })
     })
 }
 
@@ -81,7 +97,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 // Who holds `key`, per the site; None if no one (or the lookup failed, which
 // is logged), so the visitor carries on anonymously.
-pub async fn identify<S>(lookup: &IdentityFn<S>, state: S, key: &PublicKey) -> Option<String> {
+pub async fn identify<S>(lookup: &IdentityFn<S>, state: S, key: &PublicKey) -> Option<Identified> {
     let key = match SshKey::from_public(key) {
         Ok(key) => key,
         Err(err) => {
