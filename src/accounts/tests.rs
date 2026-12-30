@@ -481,7 +481,12 @@ async fn sessions_hold_a_digest_not_the_hash() -> Result<(), BoxError> {
         .collect();
     drop(saved);
     assert!(data.iter().any(|d| d.contains("auth_hash")), "{data:?}");
-    assert!(!data.iter().any(|d| d.contains(&start)), "{data:?}");
+    assert!(
+        !data
+            .iter()
+            .any(|d| d.contains(&start) || d.contains("$argon2")),
+        "{data:?}"
+    );
     Ok(())
 }
 
@@ -550,9 +555,13 @@ async fn accounts_are_made_by_command_or_sign_up() -> Result<(), BoxError> {
         .oneshot(post("/sign-up", "name=eve&password=short")?)
         .await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body_string(res).await?,
+        "Password: Use 8 to 1024 characters for the password."
+    );
     let res = app
         .clone()
-        .oneshot(post("/sign-up", "name=eve&password=correct+horse")?)
+        .oneshot(post("/sign-up", "name=+eve+&password=correct+horse")?)
         .await?;
     let set = res
         .headers()

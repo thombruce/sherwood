@@ -273,7 +273,6 @@ pub struct SignUp<St: Store> {
 }
 
 /// What [`SignUp::create`] did.
-#[non_exhaustive]
 pub enum SignedUp<A> {
     /// Made and signed in.
     Made(A),
@@ -283,7 +282,6 @@ pub enum SignedUp<A> {
 
 /// A sign-up form's field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Field {
     Name,
     Password,

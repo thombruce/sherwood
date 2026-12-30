@@ -148,6 +148,8 @@ async fn sign_up(sign_up: SignUp<Pool>, Form(form): Form<NewAccount>) -> Respons
 
 `/login`'s limit is Sherwood's: 5 a minute per client.
 
+If signing in fails after the account is stored (the sessions' database down), the account stays: the visitor can log in once it's back.
+
 ## Testing
 
 `sherwood::testing::sign_in(&app, "ada", password)` logs in through the form and returns the session's `Cookie` header, to add to the requests that follow.

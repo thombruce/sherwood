@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   site's own `frame` reads too. `SignUp` is for a site's own sign-up route
   (a refusal names its `Field`; `accounts::Error::Busy` means "try again"),
   and `accounts::cli` runs `add-user` and `set-password`. The outage page
-  replaces only the session layer's own empty 500, never a site's. `sherwood::testing::sign_in` and `accounts_contract` (a
+  replaces only the session layer's own empty 500, never a site's.
+  `sherwood::testing::sign_in` and `accounts_contract` (a
   store checked against what Sherwood relies on) are there for tests. The
   guide's Accounts page has the details.
 
