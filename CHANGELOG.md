@@ -48,8 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[l] link this key` (`[+]` where `l` is taken) on every screen. Their
   right code links that key to the code's account and signs the session
   in at once. The prompt names the key's fingerprint. Five wrong codes end
-  the offer for the connection, and wrong codes are logged with the
-  peer's address. A key linked elsewhere is refused. The codes are kept in
+  the offer for the connection, logged with the connecting address (a
+  proxy's, behind one). A key linked elsewhere is refused. The codes are kept in
   memory, so this needs one machine per app. Not for a live site yet:
   guessing over many connections is only logged (#59).
 

@@ -15,7 +15,7 @@ pub const LIFETIME: Duration = Duration::from_mins(10);
 
 // Crockford's base32: no I, L, O or U, so a code reads back unambiguously.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-// 12 characters, 60 bits: guessing them over SSH, at the hundreds a second
+// 12 characters, 60 bits: guessing them over SSH, at the thousands a second
 // a connection limit allows, is out of reach even with every account's code
 // live at once (wrong ones are logged).
 const LENGTH: usize = 12;

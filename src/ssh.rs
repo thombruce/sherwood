@@ -782,7 +782,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
 
     // Send the typed code to link the visitor's key. Linked, the session is
     // signed in as its account at once; a wrong code is counted, and too
-    // many end the offer (a fresh connection gets another go: 40 bits of
+    // many end the offer (a fresh connection gets another go: 60 bits of
     // code, expiring in minutes, bounds guessing).
     async fn submit_link(&mut self) {
         let (Some(link), Some(key)) = (self.link.clone(), self.unlinked.clone()) else {
@@ -811,14 +811,21 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                     self.link_tries = self.link_tries.saturating_add(1);
                     // ponytail: logged, not acted on (#59): a burst from one
                     // address could be refused, or every live code dropped.
-                    tracing::info!(peer = ?self.peer, tries = self.link_tries, "ssh link: a wrong code");
+                    // Each try at debug, the offer ending once a connection
+                    // at warn, so reconnecting can't flood the log.
+                    let peer = self.peer.map_or_else(String::new, |p| p.to_string());
+                    tracing::debug!(%peer, tries = self.link_tries, "ssh link: a wrong code");
                     Some(if self.link_tries >= MAX_LINK_TRIES {
+                        tracing::warn!(%peer, "ssh link: too many wrong codes");
                         TOO_MANY_TRIES
                     } else {
                         "That code isn't right, or it's expired: get a new one on the web's SSH keys page."
                     })
                 }
-                Ok(Ok(Linked::Taken)) => Some("That key is linked to an account already."),
+                // The code's used up too.
+                Ok(Ok(Linked::Taken)) => Some(
+                    "That key is linked to an account already: get a new code to link another.",
+                ),
                 // The code's used up either way, and on a timeout the link
                 // may have gone through.
                 Ok(Err(err)) => {
@@ -956,19 +963,24 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                 // Linking names the key, so a visitor with several sees
                 // which.
                 label: prompt.action.map_or_else(
-                    || {
-                        self.unlinked.as_ref().map_or_else(
-                            || LINK_PROMPT.to_owned(),
-                            |key| format!("Link {}: {LINK_PROMPT}", key.fingerprint()),
-                        )
-                    },
+                    || LINK_PROMPT.to_owned(),
                     |action| {
                         let action = self.actions.get(action);
                         action.map_or("", |(_, a, _)| a.prompt).to_owned()
                     },
                 ),
                 text: prompt.line.text().to_owned(),
-                problem: prompt.problem.clone(),
+                // Linking names the key above the input (the label stays
+                // short, so the code shows on a narrow terminal), as the
+                // first verified key is offered and a visitor may have
+                // several.
+                problem: match (&prompt.problem, prompt.action, &self.unlinked) {
+                    (problem, None, Some(key)) => Some(problem.as_ref().map_or_else(
+                        || format!("Linking {}.", key.fingerprint()),
+                        |problem| format!("{problem} (Linking {}.)", key.fingerprint()),
+                    )),
+                    (problem, _, _) => problem.clone(),
+                },
                 anywhere: prompt.action.is_none(),
             }),
             link_key: self.link_key(),
@@ -1129,7 +1141,7 @@ fn keys_then_anonymous() -> Auth {
 
 // Linking a key: the prompt's label, wrong codes allowed per connection,
 // and how long the link may take.
-const LINK_PROMPT: &str = "code from the web's SSH keys page";
+const LINK_PROMPT: &str = "Code from the web's SSH keys page";
 const LINK_FAILED: &str =
     "Couldn't link it: get a new code and try again (or reconnect, if it went through).";
 const MAX_LINK_TRIES: u8 = 5;
@@ -2515,7 +2527,11 @@ mod tests {
 
         c.app.go_home();
         assert!(c.open_link('+'));
-        let mut term = Terminal::new(TestBackend::new(120, 8)).unwrap_or_else(|e| match e {});
+        for ch in "ABCD-EFGH-JKMN".chars() {
+            c.handle_prompt_key(crate::input::Key::Char(ch));
+        }
+        // At 80 columns, the usual terminal, both show.
+        let mut term = Terminal::new(TestBackend::new(80, 8)).unwrap_or_else(|e| match e {});
         let (route, screens) = (c.route_view(), c.screen_paths());
         let content = Arc::clone(&c.content);
         term.draw(|f| ui(f, &mut c.app, &content, &screens, &route, None))
@@ -2524,6 +2540,10 @@ mod tests {
         assert!(
             screen.contains(key.fingerprint()),
             "the prompt names the key: {screen}"
+        );
+        assert!(
+            screen.contains("ABCD-EFGH-JKMN"),
+            "and the code typed shows: {screen}"
         );
         Ok(())
     }
