@@ -274,6 +274,7 @@ impl<S: Clone + Send + Sync + 'static> Server for AppServer<S> {
             layout_fn: self.extras.layout.clone(),
             layout: None,
             user: None,
+            account: None,
             decoder: Decoder::default(),
             prompt: None,
             route_text: Text::default(),
@@ -303,6 +304,7 @@ struct Conn<S> {
     // The site's key lookup, if it has one, and who it found.
     identity: Option<IdentityFn<S>>,
     user: Option<String>,
+    account: Option<Arc<dyn std::any::Any + Send + Sync>>,
     // The site's own layout, if it has one (made when the shell opens), in
     // place of the default `App` and `ui`.
     layout_fn: Option<LayoutFn<S>>,
@@ -528,8 +530,9 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
             return Ok(Auth::Accept);
         };
         match identity::identify(lookup, self.state.clone(), key).await {
-            Some(name) => {
-                self.user = Some(name);
+            Some(found) => {
+                self.user = Some(found.name);
+                self.account = found.account;
                 Ok(Auth::Accept)
             }
             None => Ok(keys_then_anonymous()),
@@ -601,11 +604,7 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         session.channel_success(channel)?;
         self.ensure_term()?;
         if let Some(make) = &self.layout_fn {
-            self.layout = Some(make(ScreenContext {
-                state: self.state.clone(),
-                content: Arc::clone(&self.content),
-                user: self.user.clone(),
-            }));
+            self.layout = Some(make(self.context()));
         }
         self.render(channel, session)?;
         Ok(())
@@ -677,6 +676,17 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
 }
 
 impl<S: Clone + Send + Sync + 'static> Conn<S> {
+    // What the site's screens, actions and layout get: the state, the
+    // content, and who's visiting (one place, so all three get the same).
+    fn context(&self) -> ScreenContext<S> {
+        ScreenContext {
+            state: self.state.clone(),
+            content: Arc::clone(&self.content),
+            user: self.user.clone(),
+            account: self.account.clone(),
+        }
+    }
+
     // The actions the open route screen offers this visitor, with their index
     // into `self.actions`: those on its path, minus signed-in-only ones for
     // an anonymous visitor.
@@ -733,6 +743,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
     // Send the prompt's text to its action. Done closes the prompt and
     // reloads the screen; a refusal keeps the prompt open with its message.
     async fn submit(&mut self) {
+        let ctx = self.context();
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
@@ -740,11 +751,6 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         let Some((path, _, act)) = self.actions.get(prompt.action) else {
             self.prompt = None;
             return;
-        };
-        let ctx = ScreenContext {
-            state: self.state.clone(),
-            content: Arc::clone(&self.content),
-            user: self.user.clone(),
         };
         match screen::act(act, path, ctx, prompt.line.text().to_owned()).await {
             Outcome::Done => {
@@ -769,11 +775,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
             return;
         };
         if let Some((path, screen)) = self.screens.get(idx) {
-            let ctx = ScreenContext {
-                state: self.state.clone(),
-                content: Arc::clone(&self.content),
-                user: self.user.clone(),
-            };
+            let ctx = self.context();
             self.route_text = screen::load(screen, path, ctx).await;
             self.loaded_at = Some(std::time::Instant::now());
         }
@@ -1452,6 +1454,7 @@ mod tests {
             layout_fn: None,
             layout: None,
             user: None,
+            account: None,
             route_text: Text::default(),
             loaded_at: None,
             size: (80, 24),
@@ -1467,6 +1470,42 @@ mod tests {
     fn public_key() -> Result<russh::keys::PublicKey, russh::keys::ssh_key::Error> {
         russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
             .map(|k| k.public_key().clone())
+    }
+
+    // A lookup that finds an account (`Site::ssh_keys`'): screens get it.
+    #[tokio::test]
+    async fn screens_get_the_visitors_account() -> TestResult {
+        use russh::server::{Auth, Handler};
+        let ada = public_key()?;
+        let screens: Screens<()> = Arc::new(vec![(
+            "/book",
+            screen::boxed(|ctx: screen::ScreenContext| async move {
+                let account = ctx
+                    .account::<u32>()
+                    .map_or_else(String::new, |id| id.to_string());
+                Ok::<_, String>(Text::from(account))
+            }),
+        )]);
+        let mut c = conn(screens);
+        c.identity = Some(Arc::new(|(), _| {
+            Box::pin(async {
+                Ok(Some(crate::identity::Identified {
+                    name: "ada".to_owned(),
+                    account: Some(Arc::new(7_u32)),
+                }))
+            })
+        }));
+        assert!(matches!(
+            c.auth_publickey("x", &ada).await,
+            Ok(Auth::Accept)
+        ));
+        c.handle_key(b'o');
+        c.load_route().await;
+        assert_eq!(c.route_text, Text::from("7"));
+        // Actions and a site's layout are made from the same context.
+        assert_eq!(c.context().account::<u32>(), Some(7));
+        assert_eq!(c.context().user.as_deref(), Some("ada"));
+        Ok(())
     }
 
     #[tokio::test]

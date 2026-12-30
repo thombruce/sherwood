@@ -32,6 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sherwood::testing::sign_in` and `accounts_contract` (a
   store checked against what Sherwood relies on) are there for tests. The
   guide's Accounts page has the details.
+- `Site::ssh_keys(store)`, with accounts: a visitor proving they hold a key
+  linked to an account is that account over SSH, with `ctx.user` as its
+  name and `ScreenContext::account::<User>()` as the site's own model. The
+  site keeps the keys in its own table (`KeyStore`: `by_fingerprint`,
+  `link_key`, `keys` of `Key::new(id, fingerprint)` and an optional
+  `.added(…)` date, `unlink_key`), checked by
+  `sherwood::testing::keys_contract`. `load` refuses `ssh_keys` without
+  `accounts` (or with another `Account` type), or with `ssh_identity`
+  too. `/keys` lists an account's keys, with Remove, and the nav's account
+  line links it.
 
 ## [0.11.2] - 2026-12-30
 

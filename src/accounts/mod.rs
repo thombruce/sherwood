@@ -18,6 +18,7 @@
 
 mod backend;
 pub mod cli;
+mod keys;
 mod rules;
 mod sessions;
 mod web;
@@ -40,6 +41,7 @@ use tower_sessions::{ExpiredDeletion, SessionStore};
 
 use crate::Site;
 pub use backend::Error;
+pub use keys::{Key, KeyStore};
 pub use rules::{check_name, check_password};
 pub use web::{Field, SignUp, SignedUp};
 
@@ -155,6 +157,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 .layer(from_fn(web::outage))
         }));
         self.sweep = Some(sessions::sweeper(sessions));
+        self.accounts_type = Some(std::any::TypeId::of::<St::Account>());
         if self.frame.is_none() {
             self.frame = Some(crate::frame::boxed(web::nav::<S, St::Account>));
         }

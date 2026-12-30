@@ -138,7 +138,7 @@ fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
     (status, Html(page("Unavailable", &body, content))).into_response()
 }
 
-fn failed(content: &SiteContent, err: &dyn std::fmt::Display) -> Response {
+pub(super) fn failed(content: &SiteContent, err: &dyn std::fmt::Display) -> Response {
     tracing::error!("accounts: {err}");
     message(content, StatusCode::INTERNAL_SERVER_ERROR, UNAVAILABLE)
 }
@@ -149,6 +149,9 @@ pub async fn nav<S, A: Account>(req: FrameRequest<S>) -> Option<Markup> {
     Some(html! {
         @if let Some(SignedIn(account)) = current {
             "Signed in as " strong { (account.name()) } " · "
+            @if req.extension::<super::keys::KeysPage>().is_some() {
+                a href="/keys" { "SSH keys" } " · "
+            }
             form method="post" action="/logout" { button.button-link { "Log out" } }
         } @else {
             a href="/login" { "Log in" }

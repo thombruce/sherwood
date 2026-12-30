@@ -99,8 +99,8 @@ pub async fn sign_in(
 /// relies on.
 ///
 /// Names found and taken ignoring case, ids found, a password hash set (and
-/// an unknown name's not). Run it against the site's own database in a test:
-/// it adds an account named `contract-check`.
+/// an unknown name's not). Run it once per database, against the site's own
+/// in a test: it adds an account named `contract-check`.
 ///
 /// # Errors
 ///
@@ -156,6 +156,106 @@ pub async fn accounts_contract<St: crate::accounts::Store>(store: &St) -> Result
         .map_err(text)?
     {
         return Err("set_password_hash: an unknown name said changed".into());
+    }
+    Ok(())
+}
+
+/// Checks a site's [`KeyStore`](crate::accounts::KeyStore) keeps what
+/// Sherwood relies on.
+///
+/// Each account sees and removes only its own keys, a key is found by its
+/// fingerprint as its own account's, and a key links to one account only.
+/// Run it once per database, against the site's own in a test: it adds
+/// accounts named `contract-keys-a` and `-b`.
+///
+/// # Errors
+///
+/// What the store got wrong, or its own error.
+#[cfg(feature = "accounts")]
+pub async fn keys_contract<St: crate::accounts::KeyStore>(store: &St) -> Result<(), BoxError> {
+    use crate::accounts::{Account as _, Inserted};
+    let account = |inserted| match inserted {
+        Inserted::Made(account) => Ok(account),
+        Inserted::Taken => Err::<St::Account, BoxError>("insert: a new name was taken".into()),
+    };
+    let a = account(
+        store
+            .insert("contract-keys-a", "hash")
+            .await
+            .map_err(text)?,
+    )?;
+    let b = account(
+        store
+            .insert("contract-keys-b", "hash")
+            .await
+            .map_err(text)?,
+    )?;
+    let new_key = || -> Result<crate::SshKey, BoxError> {
+        let private =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+        Ok(crate::SshKey::from_public(private.public_key())?)
+    };
+    let (hers, his) = (new_key()?, new_key()?);
+    let link = |account: i64, key: crate::SshKey| async move {
+        match store.link_key(account, &key).await.map_err(text)? {
+            Inserted::Made(linked) => Ok::<_, BoxError>(Some(linked)),
+            Inserted::Taken => Ok(None),
+        }
+    };
+    let her_key = link(a.id(), hers.clone())
+        .await?
+        .ok_or("link_key: a new key was taken")?;
+    let his_key = link(b.id(), his.clone())
+        .await?
+        .ok_or("link_key: a new key was taken")?;
+    if her_key.fingerprint != hers.fingerprint() {
+        return Err("link_key: the key linked isn't the key given".into());
+    }
+    if link(b.id(), hers.clone()).await?.is_some() {
+        return Err("link_key: a key linked to another account wasn't taken".into());
+    }
+    if link(a.id(), hers.clone()).await?.is_some() {
+        return Err("link_key: a key linked to the same account again wasn't taken".into());
+    }
+    let second = link(a.id(), new_key()?)
+        .await?
+        .ok_or("link_key: a new key was taken")?;
+    if store
+        .by_fingerprint("SHA256:nobody")
+        .await
+        .map_err(text)?
+        .is_some()
+    {
+        return Err("by_fingerprint: an unknown key found an account".into());
+    }
+    let found = store
+        .by_fingerprint(hers.fingerprint())
+        .await
+        .map_err(text)?;
+    if found.as_ref().map(crate::accounts::Account::id) != Some(a.id()) {
+        return Err("by_fingerprint: a key didn't find its own account".into());
+    }
+    let ids =
+        |keys: Vec<crate::accounts::Key>| keys.into_iter().map(|key| key.id).collect::<Vec<_>>();
+    if ids(store.keys(a.id()).await.map_err(text)?) != vec![her_key.id, second.id] {
+        return Err("keys: an account's keys aren't just its own, in the order linked".into());
+    }
+    if store.unlink_key(a.id(), his_key.id).await.map_err(text)? {
+        return Err("unlink_key: an account removed another's key".into());
+    }
+    if ids(store.keys(b.id()).await.map_err(text)?) != vec![his_key.id] {
+        return Err("unlink_key: another account's key went".into());
+    }
+    if !store.unlink_key(a.id(), her_key.id).await.map_err(text)? {
+        return Err("unlink_key: an account couldn't remove its own key".into());
+    }
+    if store
+        .by_fingerprint(hers.fingerprint())
+        .await
+        .map_err(text)?
+        .is_some()
+    {
+        return Err("unlink_key: a removed key still finds its account".into());
     }
     Ok(())
 }

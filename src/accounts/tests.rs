@@ -49,8 +49,71 @@ impl Account for User {
     }
 }
 
+// Accounts, and linked keys: (id, account, fingerprint).
 #[derive(Clone, Default)]
-struct Users(Arc<Mutex<Vec<User>>>);
+struct Users(Arc<Mutex<Vec<User>>>, Arc<Mutex<Vec<(i64, i64, String)>>>);
+
+impl Users {
+    // Links `key` to `account`: its id.
+    async fn link(&self, account: i64, key: &crate::SshKey) -> Result<i64, BoxError> {
+        match super::KeyStore::link_key(self, account, key).await? {
+            Inserted::Made(key) => Ok(key.id),
+            Inserted::Taken => Err("taken".into()),
+        }
+    }
+}
+
+impl super::KeyStore for Users {
+    async fn by_fingerprint(&self, fingerprint: &str) -> Result<Option<User>, Self::Error> {
+        let account = self
+            .1
+            .lock()
+            .await
+            .iter()
+            .find(|k| k.2 == fingerprint)
+            .map(|k| k.1);
+        match account {
+            Some(id) => self.by_id(id).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn link_key(
+        &self,
+        account: i64,
+        key: &crate::SshKey,
+    ) -> Result<Inserted<super::Key>, Self::Error> {
+        let mut keys = self.1.lock().await;
+        if keys.iter().any(|k| k.2 == key.fingerprint()) {
+            return Ok(Inserted::Taken);
+        }
+        let id = keys
+            .iter()
+            .map(|k| k.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        keys.push((id, account, key.fingerprint().to_owned()));
+        drop(keys);
+        Ok(Inserted::Made(super::Key::new(id, key.fingerprint())))
+    }
+
+    async fn keys(&self, account: i64) -> Result<Vec<super::Key>, Self::Error> {
+        let keys = self.1.lock().await;
+        Ok(keys
+            .iter()
+            .filter(|k| k.1 == account)
+            .map(|k| super::Key::new(k.0, k.2.clone()))
+            .collect())
+    }
+
+    async fn unlink_key(&self, account: i64, key: i64) -> Result<bool, Self::Error> {
+        let mut keys = self.1.lock().await;
+        let before = keys.len();
+        keys.retain(|k| !(k.0 == key && k.1 == account));
+        Ok(keys.len() < before)
+    }
+}
 
 impl Store for Users {
     type Account = User;
@@ -606,6 +669,266 @@ async fn stores_are_checked_against_the_contract() -> Result<(), BoxError> {
     assert_eq!(
         err.as_deref(),
         Some("by_name: a name in another case wasn't found")
+    );
+    Ok(())
+}
+
+// A fresh public key, as a client proves it holds one.
+fn public_key() -> Result<russh::keys::PublicKey, BoxError> {
+    let private =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+    Ok(private.public_key().clone())
+}
+
+// With `ssh_keys`, a linked key is its account over SSH: its name, and the
+// site's own model for screens; an unlinked one is no one.
+#[tokio::test]
+async fn a_linked_key_is_its_account_over_ssh() -> Result<(), BoxError> {
+    let users = Users::default();
+    users.insert("ada", &HASH).await?;
+    let ada = public_key()?;
+    users.link(1, &crate::SshKey::from_public(&ada)?).await?;
+    let site = Site::new(&FIXTURES)
+        .accounts(Accounts::new(users.clone(), Sessions::default()))
+        .ssh_keys(users);
+    let lookup = site.identity.clone().ok_or("no lookup")?;
+    let found = crate::identity::identify(&lookup, (), &ada)
+        .await
+        .ok_or("ada not found")?;
+    assert_eq!(found.name, "ada");
+    let ctx = crate::ScreenContext {
+        state: (),
+        content: site.load()?,
+        user: Some(found.name),
+        account: found.account,
+    };
+    assert_eq!(ctx.account::<User>().map(|user| user.id), Some(1));
+    assert!(
+        ctx.account::<String>().is_none(),
+        "another type finds no one"
+    );
+    assert!(
+        crate::identity::identify(&lookup, (), &public_key()?)
+            .await
+            .is_none()
+    );
+    Ok(())
+}
+
+// The keys page lists an account's own keys, and removes only its own;
+// the nav links it.
+#[tokio::test]
+async fn the_keys_page_is_an_accounts_own() -> Result<(), BoxError> {
+    let users = Users::default();
+    users.insert("ada", &HASH).await?;
+    users.insert("bob", &HASH).await?;
+    let hers = crate::SshKey::from_public(&public_key()?)?;
+    let his = crate::SshKey::from_public(&public_key()?)?;
+    let her_key = users.link(1, &hers).await?;
+    users.link(2, &his).await?;
+    let site = Site::new(&FIXTURES)
+        .accounts(Accounts::new(users.clone(), Sessions::default()))
+        .ssh_keys(users.clone());
+    let app = site.router(&site.load()?);
+    let res = app.clone().oneshot(get("/keys")?).await?;
+    assert_eq!(location(&res), Some("/login?next=%2Fkeys"), "signed out");
+
+    let bob = sign_in(&app, "bob", PASSWORD).await?;
+    let page = |cookie: HeaderValue| {
+        let app = app.clone();
+        async move {
+            let req = with(&cookie, get_builder("/keys")).body(axum::body::Body::empty())?;
+            body_string(app.oneshot(req).await?).await
+        }
+    };
+    let his_page = page(bob.clone()).await?;
+    assert!(his_page.contains(his.fingerprint()) && !his_page.contains(hers.fingerprint()));
+    assert!(
+        his_page.contains(r#"href="/keys""#),
+        "the nav links it: {his_page}"
+    );
+    let remove = format!("/keys/{her_key}/delete");
+    let req = with(&bob, post_builder(&remove)).body(axum::body::Body::empty())?;
+    assert_eq!(
+        app.clone().oneshot(req).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let ada = sign_in(&app, "ada", PASSWORD).await?;
+    assert!(
+        page(ada.clone()).await?.contains(hers.fingerprint()),
+        "hers kept"
+    );
+    let req = with(&ada, post_builder(&remove)).body(axum::body::Body::empty())?;
+    assert_eq!(location(&app.clone().oneshot(req).await?), Some("/keys"));
+    assert!(page(ada).await?.contains("No keys linked yet."));
+    Ok(())
+}
+
+// The test store keeps the keys contract; one removing any account's key
+// doesn't.
+#[tokio::test]
+async fn key_stores_are_checked_against_the_contract() -> Result<(), BoxError> {
+    #[derive(Clone, Default)]
+    struct AnyKey(Users);
+    impl Store for AnyKey {
+        type Account = User;
+        type Error = std::convert::Infallible;
+        async fn by_id(&self, id: i64) -> Result<Option<User>, Self::Error> {
+            self.0.by_id(id).await
+        }
+        async fn by_name(&self, name: &str) -> Result<Option<User>, Self::Error> {
+            self.0.by_name(name).await
+        }
+        async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<User>, Self::Error> {
+            self.0.insert(name, hash).await
+        }
+        async fn set_password_hash(&self, name: &str, hash: &str) -> Result<bool, Self::Error> {
+            self.0.set_password_hash(name, hash).await
+        }
+    }
+    impl super::KeyStore for AnyKey {
+        async fn by_fingerprint(&self, fingerprint: &str) -> Result<Option<User>, Self::Error> {
+            self.0.by_fingerprint(fingerprint).await
+        }
+        async fn link_key(
+            &self,
+            account: i64,
+            key: &crate::SshKey,
+        ) -> Result<Inserted<super::Key>, Self::Error> {
+            self.0.link_key(account, key).await
+        }
+        async fn keys(&self, account: i64) -> Result<Vec<super::Key>, Self::Error> {
+            self.0.keys(account).await
+        }
+        // Whoever's it is.
+        async fn unlink_key(&self, _: i64, key: i64) -> Result<bool, Self::Error> {
+            let mut keys = self.0.1.lock().await;
+            let before = keys.len();
+            keys.retain(|k| k.0 != key);
+            Ok(keys.len() < before)
+        }
+    }
+
+    crate::testing::keys_contract(&Users::default()).await?;
+    let err = crate::testing::keys_contract(&AnyKey::default())
+        .await
+        .err()
+        .map(|e| e.to_string());
+    assert_eq!(
+        err.as_deref(),
+        Some("unlink_key: an account removed another's key")
+    );
+    Ok(())
+}
+
+// `ssh_keys` needs accounts, and is the SSH identity: `load` refuses it
+// without accounts, or with `ssh_identity` too, either way round.
+#[test]
+fn ssh_keys_fits_with_accounts_and_alone() {
+    let named = |(): (), _: crate::SshKey| async { Ok::<_, String>(None) };
+    let err = |site: Site| site.load().err().map(|e| e.to_string()).unwrap_or_default();
+    let users = Users::default;
+    let accounts = || Accounts::new(users(), Sessions::default());
+    assert!(err(Site::new(&FIXTURES).ssh_keys(users())).contains("ssh_keys needs accounts"));
+    for site in [
+        Site::new(&FIXTURES)
+            .accounts(accounts())
+            .ssh_keys(users())
+            .ssh_identity(named),
+        Site::new(&FIXTURES)
+            .ssh_identity(named)
+            .accounts(accounts())
+            .ssh_keys(users()),
+    ] {
+        assert!(err(site).contains("ssh_keys and ssh_identity are both set"));
+    }
+    assert_eq!(
+        err(Site::new(&FIXTURES).accounts(accounts()).ssh_keys(users())),
+        ""
+    );
+    let other = Site::new(&FIXTURES)
+        .accounts(accounts())
+        .ssh_keys(Other::default());
+    assert!(err(other).contains("another Account type"));
+}
+
+// A store of another account type (the same accounts, as `Visitor`s), for
+// `ssh_keys` given another store than `accounts`.
+#[derive(Clone, Debug)]
+struct Visitor(User);
+
+impl Account for Visitor {
+    fn id(&self) -> i64 {
+        self.0.id
+    }
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+    fn password_hash(&self) -> &str {
+        &self.0.hash
+    }
+}
+
+#[derive(Clone, Default)]
+struct Other(Users);
+
+impl Store for Other {
+    type Account = Visitor;
+    type Error = std::convert::Infallible;
+    async fn by_id(&self, id: i64) -> Result<Option<Visitor>, Self::Error> {
+        Ok(self.0.by_id(id).await?.map(Visitor))
+    }
+    async fn by_name(&self, name: &str) -> Result<Option<Visitor>, Self::Error> {
+        Ok(self.0.by_name(name).await?.map(Visitor))
+    }
+    async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<Visitor>, Self::Error> {
+        Ok(match self.0.insert(name, hash).await? {
+            Inserted::Made(user) => Inserted::Made(Visitor(user)),
+            Inserted::Taken => Inserted::Taken,
+        })
+    }
+    async fn set_password_hash(&self, name: &str, hash: &str) -> Result<bool, Self::Error> {
+        self.0.set_password_hash(name, hash).await
+    }
+}
+
+impl super::KeyStore for Other {
+    async fn by_fingerprint(&self, fingerprint: &str) -> Result<Option<Visitor>, Self::Error> {
+        Ok(self.0.by_fingerprint(fingerprint).await?.map(Visitor))
+    }
+    async fn link_key(
+        &self,
+        account: i64,
+        key: &crate::SshKey,
+    ) -> Result<Inserted<super::Key>, Self::Error> {
+        self.0.link_key(account, key).await
+    }
+    async fn keys(&self, account: i64) -> Result<Vec<super::Key>, Self::Error> {
+        self.0.keys(account).await
+    }
+    async fn unlink_key(&self, account: i64, key: i64) -> Result<bool, Self::Error> {
+        self.0.unlink_key(account, key).await
+    }
+}
+
+// Without `ssh_keys`, the nav doesn't link a keys page; with it, a key's
+// added date shows if the site keeps one.
+#[tokio::test]
+async fn the_nav_links_keys_only_with_a_keys_page() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    let cookie = sign_in(&app, "ada", PASSWORD).await?;
+    let req = with(&cookie, get_builder("/")).body(axum::body::Body::empty())?;
+    let page = body_string(app.oneshot(req).await?).await?;
+    assert!(
+        page.contains("Log out") && !page.contains(r#"href="/keys""#),
+        "{page}"
+    );
+
+    let body = super::keys::body(&[super::Key::new(3, "SHA256:abc").added("30 Dec")]);
+    assert!(
+        body.into_string()
+            .contains("SHA256:abc</code>, added 30 Dec")
     );
     Ok(())
 }

@@ -1,9 +1,11 @@
 //! Terminal versions of registered routes, for the SSH frontend.
 
+use std::any::Any;
 use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ratatui::text::Text;
@@ -19,10 +21,34 @@ pub struct ScreenContext<S = ()> {
     pub state: S,
     /// The site's loaded content.
     pub content: Arc<Content>,
-    /// Who's visiting, if their SSH key is linked (`Site::ssh_identity`):
-    /// the name the site's lookup returned. None for an anonymous visitor.
+    /// Who's visiting, if their SSH key is linked (`Site::ssh_identity`, or
+    /// `Site::ssh_keys`): the name they're known by. None for an anonymous
+    /// visitor.
     pub user: Option<String>,
+    // Their account, with `Site::ssh_keys`: `account()`.
+    pub(crate) account: Option<Arc<dyn Any + Send + Sync>>,
 }
+
+impl<S> ScreenContext<S> {
+    /// The visitor's account, the site's own model (`ctx.account::<User>()`),
+    /// if their key is linked to one (`Site::ssh_keys`). Name the type your
+    /// `Store`'s `Account` is, itself (not `Arc<User>`): any other finds no
+    /// one, and logs a warning once.
+    #[must_use]
+    pub fn account<A: Clone + 'static>(&self) -> Option<A> {
+        let found = self.account.as_ref()?.downcast_ref::<A>().cloned();
+        if found.is_none() && !WRONG_TYPE.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "ScreenContext::account::<{}>(): the account is another type (the Store's Account)",
+                std::any::type_name::<A>()
+            );
+        }
+        found
+    }
+}
+
+// Whether `account` has warned of a wrong type, so it warns once.
+static WRONG_TYPE: AtomicBool = AtomicBool::new(false);
 
 type Loaded = Result<Text<'static>, String>;
 
@@ -69,7 +95,7 @@ impl Action {
     }
 
     /// Offer it only to visitors recognised by their SSH key
-    /// (`Site::ssh_identity`).
+    /// (`Site::ssh_identity`, or `Site::ssh_keys`).
     #[must_use]
     pub const fn signed_in(mut self) -> Self {
         self.signed_in = true;
@@ -175,6 +201,7 @@ mod tests {
             state: (),
             content: content(),
             user: None,
+            account: None,
         };
         let text = load(&hangs, "/slow", ctx).await;
         assert_eq!(started.elapsed(), TIMEOUT, "cut off at the timeout");

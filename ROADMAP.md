@@ -486,8 +486,10 @@ the engine.
   - #55 in the same release.
 - **The stack:**
   1. the HTTP side (`accounts` feature);
-  2. SSH screens get the account, plus `/keys` (the breaking change, hence
-     0.12);
+  2. SSH screens get the account, plus `/keys`. Not breaking after all:
+     `ScreenContext` is `#[non_exhaustive]`, so `account::<A>()` joins
+     `user` (kept, the name). Whether the release is 0.12 or 0.11.3 is
+     decided at release;
   3. #55.
 
   Then the guestbook moves onto it (its bugs go by deletion), then Waymark.

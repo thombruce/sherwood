@@ -150,6 +150,42 @@ async fn sign_up(sign_up: SignUp<Pool>, Form(form): Form<NewAccount>) -> Respons
 
 If signing in fails after the account is stored (the sessions' database down), the account stays: the visitor can log in once it's back.
 
+## SSH keys
+
+Over SSH, a visitor who proves they hold a key linked to an account is that account. Keep the keys in a table of your own, and implement `KeyStore` beside `Store`:
+
+```sql
+CREATE TABLE ssh_keys (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users ON DELETE CASCADE,
+    key TEXT NOT NULL,                 -- SshKey::openssh(): the key itself, kept with its fingerprint
+    fingerprint TEXT NOT NULL UNIQUE,  -- SshKey::fingerprint(): what's looked up
+    added DATE NOT NULL DEFAULT CURRENT_DATE
+);
+```
+
+```rust
+use sherwood::SshKey;
+use sherwood::accounts::{Inserted, Key, KeyStore};
+
+impl KeyStore for Pool {
+    async fn by_fingerprint(&self, fingerprint: &str) -> Result<Option<User>, sqlx::Error> { /* JOIN users */ }
+    async fn link_key(&self, account: i64, key: &SshKey) -> Result<Inserted<Key>, sqlx::Error> {
+        /* INSERT key.openssh(), key.fingerprint(); a unique violation is Ok(Inserted::Taken) */
+    }
+    async fn keys(&self, account: i64) -> Result<Vec<Key>, sqlx::Error> {
+        /* WHERE user_id ORDER BY id; each Key::new(id, fingerprint).added(label) */
+    }
+    async fn unlink_key(&self, account: i64, key: i64) -> Result<bool, sqlx::Error> { /* DELETE … WHERE id AND user_id */ }
+}
+
+site.accounts(Accounts::new(pool.clone(), sessions)).ssh_keys(pool.clone())
+```
+
+`sherwood::testing::keys_contract(&pool)` checks it: each account sees and removes only its own keys.
+
+Screens and actions get the account as `ctx.account::<User>()`, your own model (the type itself, not `Arc<User>`), and its name as `ctx.user`. `Action::signed_in()` offers an action only to them. `/keys` lists an account's keys, with Remove, and the nav's account line links it. An open SSH session keeps its account until it disconnects, even if its key is removed meanwhile.
+
 ## Testing
 
 `sherwood::testing::sign_in(&app, "ada", password)` logs in through the form and returns the session's `Cookie` header, to add to the requests that follow.
