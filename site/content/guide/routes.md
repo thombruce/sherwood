@@ -129,6 +129,22 @@ Site::with_state(&CONTENT, pool)
 
 `Outcome::Done` closes the prompt and reloads the screen. `Outcome::Rejected` shows its message above the prompt and keeps what was typed. While typing, every key is text (even `q`): Enter sends, Esc cancels, Backspace and Ctrl-U edit (there's no moving the cursor), and Ctrl-C or Ctrl-D quits. Input arrives as one line of at most 1000 characters, without control characters or the bidi and separator characters that change how text is laid out, but validate it as you would a web form. `.signed_in()` offers the action only to visitors recognised by their SSH key (`ctx.user` is then always set); it needs `Site::ssh_identity`, or the site fails to load. Errors and timeouts (10 seconds) are logged and the visitor is asked to try again. The action's key can't be one the screen uses (q, r, h, b, space) or another action's, or the site fails to load.
 
+## Forms
+
+A form is axum's `Form` and a struct with `serde`'s `Deserialize`. Check the fields by hand and, when one is wrong, render the form again with a 422 and its message. `sherwood::form::error` marks the message up as an alert, with an id the field names, so a screen reader hears it with the field and Drizzle shows the field as invalid:
+
+```rust
+html! {
+    @if let Some(message) = problem {
+        (form::error("title", message))
+    }
+    label for="title" { "Title" }
+    input id="title" name="title" value=(draft.title)
+        aria-invalid=[problem.map(|_| "true")]
+        aria-describedby=[problem.map(|_| form::error_id("title"))];
+}
+```
+
 ## Rate limits
 
 Every request already counts toward the site-wide limit (see [deploying](/guide/deploying)). A route that takes attempts, like a login or sign-up form, can have a tighter one, in posts a minute per client:
@@ -190,7 +206,20 @@ async fn toggle(hx: Htmx, State(db): State<Db>, Path(id): Path<i64>) -> Response
 }
 ```
 
-The same form keeps `method` and `action`, so without JavaScript it posts and redirects as before. Answer a failure with a fragment too (an error message for the target): htmx swaps it into the target like any other response. The engine's own 404 shows as the whole page instead, and its 429 replaces the target's contents with its message. axum's own rejections in your handlers (a `Form` or `Path` that doesn't parse: a plain-text 400 or 422) and the empty 405 for a wrong method aren't adjusted, so they land in the target as they are.
+The same form keeps `method` and `action`, so without JavaScript it posts and redirects as before.
+
+An answer that belongs somewhere other than the target says where, with `sherwood::Retarget` (`HX-Retarget` and `HX-Reswap`): a failure into a status line beside a list, say, so the list survives, or the whole list where one item was the target but has gone.
+
+```rust
+(
+    StatusCode::INTERNAL_SERVER_ERROR,
+    Retarget::new("#status", "innerHTML"),
+    Html("Can't save that right now."),
+)
+    .into_response()
+```
+
+Only for fragment answers: a page answering a boosted request would be swapped into the target too. Answer a failure with a fragment too (an error message for the target): htmx swaps it into the target like any other response. The engine's own 404 shows as the whole page instead, and its 429 replaces the target's contents with its message. axum's own rejections in your handlers (a `Form` or `Path` that doesn't parse: a plain-text 400 or 422) and the empty 405 for a wrong method aren't adjusted, so they land in the target as they are.
 
 ### Differences from page loads
 

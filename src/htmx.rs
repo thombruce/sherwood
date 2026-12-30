@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use axum::extract::{FromRequestParts, RawQuery};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header, request::Parts};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
 
 use crate::assets;
 
@@ -135,6 +135,55 @@ impl<S: Send + Sync> FromRequestParts<S> for Htmx {
     }
 }
 
+/// Swap this response somewhere other than the request's target, and how.
+///
+/// Sets `HX-Retarget` and `HX-Reswap`, for a fragment answer that belongs
+/// elsewhere: a failure into a status line, the whole list where one of its
+/// items was the target.
+///
+/// ```ignore
+/// (
+///     StatusCode::INTERNAL_SERVER_ERROR,
+///     Retarget::new("#status", "innerHTML"),
+///     Html("Can't save that right now."),
+/// )
+///     .into_response()
+/// ```
+///
+/// Only for fragment answers: a page answering a boosted request would be
+/// swapped into the target too.
+#[derive(Clone, Copy, Debug)]
+#[must_use]
+pub struct Retarget {
+    target: &'static str,
+    swap: &'static str,
+}
+
+impl Retarget {
+    /// `target` a CSS selector (`"#status"`), `swap` an `hx-swap` value
+    /// (`"innerHTML"`, `"outerHTML"`).
+    pub const fn new(target: &'static str, swap: &'static str) -> Self {
+        Self { target, swap }
+    }
+}
+
+impl IntoResponseParts for Retarget {
+    type Error = Infallible;
+
+    fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Infallible> {
+        let headers = res.headers_mut();
+        headers.insert(
+            HeaderName::from_static("hx-retarget"),
+            HeaderValue::from_static(self.target),
+        );
+        headers.insert(
+            HeaderName::from_static("hx-reswap"),
+            HeaderValue::from_static(self.swap),
+        );
+        Ok(res)
+    }
+}
+
 // An engine page (the 404) answering a fragment request: show it as the
 // whole page, scrolled to the top, not inside the request's target, where
 // htmx would put a full page's nav and main.
@@ -180,6 +229,19 @@ fn swap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retarget_sets_where_and_how_to_swap() {
+        let res = (Retarget::new("#status", "innerHTML"), "Failed").into_response();
+        assert_eq!(
+            res.headers().get("hx-retarget").map(HeaderValue::as_bytes),
+            Some(&b"#status"[..])
+        );
+        assert_eq!(
+            res.headers().get("hx-reswap").map(HeaderValue::as_bytes),
+            Some(&b"innerHTML"[..])
+        );
+    }
 
     #[test]
     fn fragment_means_htmx_asked_for_part_of_a_page() {

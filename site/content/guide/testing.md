@@ -8,8 +8,11 @@ A site is tested without a port: build its router and send it requests with `tow
 
 ```toml
 [dev-dependencies]
+sherwood = { version = "0.11", features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }
 ```
+
+`sherwood::testing` builds requests as a browser sends them, and reads a response's body: `get(uri)`; `post(uri, form)`, a form post from the same site, so it passes the cross-origin check (`post_builder` to add a `Cookie`); `htmx(request)`, as htmx sends it for part of a page; and `body_string(response)`.
 
 Build the `Site` in a function, so `main` and the tests share it:
 
@@ -21,11 +24,11 @@ fn site() -> Site {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::StatusCode;
+    use sherwood::testing::{BoxError, body_string, get};
     use tower::ServiceExt; // for `oneshot`
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult = Result<(), BoxError>;
 
     #[test]
     fn content_loads() -> TestResult {
@@ -37,12 +40,9 @@ mod tests {
     async fn hello_is_served() -> TestResult {
         let site = site();
         let app = site.router(&site.load()?);
-        let res = app
-            .oneshot(Request::builder().uri("/hello").body(Body::empty())?)
-            .await?;
+        let res = app.oneshot(get("/hello")?).await?;
         assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
-        assert!(String::from_utf8(body.to_vec())?.contains("<h1>Hello</h1>"));
+        assert!(body_string(res).await?.contains("<h1>Hello</h1>"));
         Ok(())
     }
 }
@@ -68,7 +68,7 @@ let app = site.router(&site.load()?);
 
 ## Sessions
 
-There's no browser to keep cookies: read `Set-Cookie` from one response and send it as `Cookie` on the next. Unsafe requests through a cross-origin check need the header a browser would send (`Sec-Fetch-Site: same-origin`).
+There's no browser to keep cookies: read `Set-Cookie` from one response and send it as `Cookie` on the next (`post_builder(uri).header(COOKIE, …)`). A post made otherwise needs the header a browser sends to pass the cross-origin check (`Sec-Fetch-Site: same-origin`), which `post` adds.
 
 ## Rate limits
 

@@ -42,6 +42,7 @@ mod assets;
 mod client_ip;
 pub mod content;
 mod cross_origin;
+pub mod form;
 mod frame;
 mod htmx;
 mod identity;
@@ -52,12 +53,14 @@ mod rate_limit;
 mod routes;
 mod screen;
 mod ssh;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod view;
 
 pub use client_ip::ClientIp;
 pub use content::Content;
 pub use frame::FrameRequest;
-pub use htmx::Htmx;
+pub use htmx::{Htmx, Retarget};
 pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
 pub use routes::SiteContent;
