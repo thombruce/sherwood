@@ -18,4 +18,5 @@ jobs:
       - run: cargo fmt --all -- --check
       # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
       - run: cargo clippy --workspace --all-targets
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --all-features
+      - run: cargo test --workspace --all-features

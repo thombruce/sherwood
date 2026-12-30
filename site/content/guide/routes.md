@@ -192,6 +192,19 @@ async fn toggle(hx: Htmx, State(db): State<Db>, Path(id): Path<i64>) -> Response
 
 The same form keeps `method` and `action`, so without JavaScript it posts and redirects as before. Answer a failure with a fragment too (an error message for the target): htmx swaps it into the target like any other response. The engine's own 404 shows as the whole page instead, and its 429 replaces the target's contents with its message. axum's own rejections in your handlers (a `Form` or `Path` that doesn't parse: a plain-text 400 or 422) and the empty 405 for a wrong method aren't adjusted, so they land in the target as they are.
 
+An answer that belongs somewhere other than the target says where, with `sherwood::Retarget` (`HX-Retarget` and `HX-Reswap`): a failure into a status line beside a list, say, so the list survives, or the whole list where one item was the target but has gone.
+
+```rust
+(
+    StatusCode::INTERNAL_SERVER_ERROR,
+    Retarget::new("#status", "innerHTML"),
+    Html("Can't save that right now."),
+)
+    .into_response()
+```
+
+Only for fragment answers: a page answering a boosted request would be swapped into the target too. It also sends `HX-Reselect: unset`, so an `hx-select` the form inherits doesn't filter the answer down to nothing.
+
 ### Differences from page loads
 
 Two things behave differently from page loads. A script runs once per full load, so set up what a page needs (a sortable list, say) with `htmx.onLoad(…)`, which runs for the first load and every swap; a `<script type="module">` won't run again after a swap. And only the `<title>` is taken from a swapped page's `<head>`, so a tab left open keeps the old stylesheet and script until it's reloaded, after a deploy too.
