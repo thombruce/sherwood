@@ -265,8 +265,9 @@ struct AppServer<S> {
 impl<S: Clone + Send + Sync + 'static> Server for AppServer<S> {
     type Handler = Conn<S>;
 
-    fn new_client(&mut self, _peer: Option<SocketAddr>) -> Conn<S> {
+    fn new_client(&mut self, peer: Option<SocketAddr>) -> Conn<S> {
         Conn {
+            peer,
             content: self.content.clone(),
             state: self.extras.state.clone(),
             screens: Arc::clone(&self.extras.screens),
@@ -315,6 +316,8 @@ struct Conn<S> {
     link: Option<LinkFn<S>>,
     unlinked: Option<crate::SshKey>,
     link_tries: u8,
+    // Who's connecting, for the log of wrong codes.
+    peer: Option<SocketAddr>,
     // The site's own layout, if it has one (made when the shell opens), in
     // place of the default `App` and `ui`.
     layout_fn: Option<LayoutFn<S>>,
@@ -738,7 +741,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
     // The key that offers linking the visitor's key: to an anonymous visitor
     // who proved they hold one that isn't linked, with `Site::ssh_keys`,
     // until too many wrong codes. `l`, unless this screen uses it (a root
-    // nav key, a route's action), then `+`.
+    // nav key, a route's action), then `+`; neither, if it uses both.
     fn link_key(&self) -> Option<char> {
         let offered = self.link.is_some()
             && self.user.is_none()
@@ -747,19 +750,20 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         if !offered {
             return None;
         }
-        let taken = match self.app.screen {
+        let uses = |key: char| match self.app.screen {
             Screen::Doc(idx) => {
                 let root = self
                     .content
                     .docs
                     .get(idx)
                     .is_some_and(|d| d.parent.is_none());
-                root && nav_keys(&self.content.nav, &self.screen_paths()).contains(&Some('l'))
+                root && nav_keys(&self.content.nav, &self.screen_paths()).contains(&Some(key))
             }
-            Screen::Route(_) => self.route_actions().iter().any(|(_, a)| a.key == 'l'),
+            Screen::Route(_) => self.route_actions().iter().any(|(_, a)| a.key == key),
             Screen::Listing(_) => false,
         };
-        Some(if taken { '+' } else { 'l' })
+        // Neither free (a route's actions on both): not on this screen.
+        ['l', '+'].into_iter().find(|&key| !uses(key))
     }
 
     // Open the link prompt on its key, if it's offered.
@@ -805,6 +809,9 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                 }
                 Ok(Ok(Linked::WrongCode)) => {
                     self.link_tries = self.link_tries.saturating_add(1);
+                    // ponytail: logged, not acted on (#59): a burst from one
+                    // address could be refused, or every live code dropped.
+                    tracing::info!(peer = ?self.peer, tries = self.link_tries, "ssh link: a wrong code");
                     Some(if self.link_tries >= MAX_LINK_TRIES {
                         TOO_MANY_TRIES
                     } else {
@@ -812,13 +819,15 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                     })
                 }
                 Ok(Ok(Linked::Taken)) => Some("That key is linked to an account already."),
+                // The code's used up either way, and on a timeout the link
+                // may have gone through.
                 Ok(Err(err)) => {
                     tracing::error!("ssh link: {err}");
-                    Some("Couldn't link it right now: try again.")
+                    Some(LINK_FAILED)
                 }
                 Err(_) => {
                     tracing::error!("ssh link: timed out");
-                    Some("Couldn't link it right now: try again.")
+                    Some(LINK_FAILED)
                 }
             }
         };
@@ -933,13 +942,10 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         Ok(())
     }
 
-    // Draw the UI and flush the accumulated ANSI down the channel.
-    fn render(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), russh::Error> {
-        if let (Some(layout), Some(term)) = (self.layout.as_mut(), self.term.as_mut()) {
-            term.draw(|f| layout.draw(f))?;
-            return flush(term, channel, session);
-        }
-        let route = RouteView {
+    // What a route screen shows beyond the content (and the link offer and
+    // prompt, on any screen), built before the terminal is borrowed.
+    fn route_view(&self) -> RouteView {
+        RouteView {
             text: self.route_text.clone(),
             actions: self
                 .route_actions()
@@ -947,15 +953,35 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                 .map(|(_, action)| (action.key, action.label))
                 .collect(),
             prompt: self.prompt.as_ref().map(|prompt| PromptView {
-                label: prompt.action.map_or(LINK_PROMPT, |action| {
-                    self.actions.get(action).map_or("", |(_, a, _)| a.prompt)
-                }),
+                // Linking names the key, so a visitor with several sees
+                // which.
+                label: prompt.action.map_or_else(
+                    || {
+                        self.unlinked.as_ref().map_or_else(
+                            || LINK_PROMPT.to_owned(),
+                            |key| format!("Link {}: {LINK_PROMPT}", key.fingerprint()),
+                        )
+                    },
+                    |action| {
+                        let action = self.actions.get(action);
+                        action.map_or("", |(_, a, _)| a.prompt).to_owned()
+                    },
+                ),
                 text: prompt.line.text().to_owned(),
                 problem: prompt.problem.clone(),
                 anywhere: prompt.action.is_none(),
             }),
             link_key: self.link_key(),
-        };
+        }
+    }
+
+    // Draw the UI and flush the accumulated ANSI down the channel.
+    fn render(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), russh::Error> {
+        if let (Some(layout), Some(term)) = (self.layout.as_mut(), self.term.as_mut()) {
+            term.draw(|f| layout.draw(f))?;
+            return flush(term, channel, session);
+        }
+        let route = self.route_view();
         let screens = self.screen_paths();
         let Some(term) = self.term.as_mut() else {
             return Ok(());
@@ -1103,7 +1129,9 @@ fn keys_then_anonymous() -> Auth {
 
 // Linking a key: the prompt's label, wrong codes allowed per connection,
 // and how long the link may take.
-const LINK_PROMPT: &str = "Code from the web's SSH keys page";
+const LINK_PROMPT: &str = "code from the web's SSH keys page";
+const LINK_FAILED: &str =
+    "Couldn't link it: get a new code and try again (or reconnect, if it went through).";
 const MAX_LINK_TRIES: u8 = 5;
 const TOO_MANY_TRIES: &str = "Too many wrong codes: reconnect to try again.";
 const LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1128,7 +1156,7 @@ struct RouteView {
 
 // `anywhere`: shown on any screen (linking a key), not just a route's.
 struct PromptView {
-    label: &'static str,
+    label: String,
     text: String,
     problem: Option<String>,
     anywhere: bool,
@@ -1586,6 +1614,7 @@ mod tests {
             link: None,
             unlinked: None,
             link_tries: 0,
+            peer: None,
             layout_fn: None,
             layout: None,
             user: None,
@@ -2250,7 +2279,7 @@ mod tests {
     #[test]
     fn the_prompt_fits_wide_characters_and_wraps_a_long_refusal() {
         let prompt = super::PromptView {
-            label: "Message",
+            label: "Message".to_owned(),
             text: "漢字".repeat(30),
             problem: Some(
                 "That message is far too long to fit on one line of this narrow screen.".into(),
@@ -2314,7 +2343,7 @@ mod tests {
             "[s] sign  [r] refresh  [h] home  [space] scroll  [q] quit"
         );
         view.prompt = Some(super::PromptView {
-            label: "Message",
+            label: "Message".to_owned(),
             text: "hi".to_owned(),
             problem: None,
             anywhere: false,
@@ -2453,6 +2482,52 @@ mod tests {
         Ok(())
     }
 
+    // Only an anonymous visitor is offered linking; at the root, a nav key
+    // on `l` moves it to `+`, and a route using both has none; the prompt
+    // names the key.
+    #[test]
+    fn the_offer_is_for_the_anonymous_on_a_free_key() -> TestResult {
+        let mut c = conn(book_screens(false));
+        c.link = Some(test_link());
+        let key = crate::SshKey::from_public(&public_key()?)?;
+        c.unlinked = Some(key.clone());
+        assert_eq!(c.link_key(), Some('l'));
+        c.user = Some("ada".to_owned());
+        assert_eq!(c.link_key(), None, "signed in by another key: not offered");
+        c.user = None;
+
+        let mut content = content();
+        content.nav.push(NavLink {
+            label: "Log".to_owned(),
+            path: "/log".to_owned(),
+            target: Some(Target::Doc(1)),
+        });
+        c.content = Arc::new(content);
+        assert_eq!(c.link_key(), Some('+'), "the root's nav keeps l");
+
+        let done = || screen::boxed_action(|_, _| async { Ok::<_, String>(screen::Outcome::Done) });
+        c.actions = Arc::new(vec![
+            ("/book", screen::Action::new('l', "like", "Entry"), done()),
+            ("/book", screen::Action::new('+', "add", "Entry"), done()),
+        ]);
+        c.app.open_route(0);
+        assert_eq!(c.link_key(), None, "a route using both");
+
+        c.app.go_home();
+        assert!(c.open_link('+'));
+        let mut term = Terminal::new(TestBackend::new(120, 8)).unwrap_or_else(|e| match e {});
+        let (route, screens) = (c.route_view(), c.screen_paths());
+        let content = Arc::clone(&c.content);
+        term.draw(|f| ui(f, &mut c.app, &content, &screens, &route, None))
+            .unwrap_or_else(|e| match e {});
+        let screen = term.backend().to_string();
+        assert!(
+            screen.contains(key.fingerprint()),
+            "the prompt names the key: {screen}"
+        );
+        Ok(())
+    }
+
     // The offer is in the footer; its prompt shows on a content screen.
     #[test]
     fn the_link_offer_and_prompt_draw_on_any_screen() {
@@ -2472,7 +2547,7 @@ mod tests {
         assert!(screen.contains("[l]\u{a0}link this key"), "{screen}");
         let prompt = super::RouteView {
             prompt: Some(super::PromptView {
-                label: super::LINK_PROMPT,
+                label: super::LINK_PROMPT.to_owned(),
                 text: "ABCD".to_owned(),
                 problem: None,
                 anywhere: true,
@@ -2744,6 +2819,148 @@ mod tests {
         assert!(ansi.contains("Blog"), "listing header rendered");
         assert!(ansi.contains("Post"), "an entry rendered");
         assert!(ansi.contains("open"), "listing footer hint rendered");
+        Ok(())
+    }
+
+    // A client claiming someone else's public key without its private half,
+    // over real SSH: it never becomes the key the visitor would link.
+    #[derive(Debug)]
+    struct ForgeErr;
+    impl From<russh::SendError> for ForgeErr {
+        fn from(_: russh::SendError) -> Self {
+            Self
+        }
+    }
+    // Signs with the attacker's own key (or garbage) while claiming the victim's.
+    struct Forger(Option<russh::keys::PrivateKey>);
+    impl russh::Signer for Forger {
+        type Error = ForgeErr;
+        fn auth_sign(
+            &mut self,
+            _key: &russh::keys::agent::AgentIdentity,
+            _hash_alg: Option<russh::keys::HashAlg>,
+            mut to_sign: Vec<u8>,
+        ) -> impl std::future::Future<Output = Result<Vec<u8>, Self::Error>> + Send {
+            use russh::keys::ssh_encoding::Encode;
+            // The attacker's own signature, or a garbage one.
+            let garbage = || {
+                let mut b = Vec::new();
+                let encoded = "ssh-ed25519"
+                    .encode(&mut b)
+                    .and_then(|()| [0u8; 64].as_slice().encode(&mut b));
+                encoded.map(|()| b).map_err(|_| ForgeErr)
+            };
+            let theirs = |k| {
+                russh::keys::signature::Signer::<russh::keys::ssh_key::Signature>::try_sign(
+                    k, &to_sign,
+                )
+                .map_err(|_| ForgeErr)
+                .and_then(|sig| sig.encode_vec().map_err(|_| ForgeErr))
+            };
+            let blob = self.0.as_ref().map_or_else(garbage, theirs);
+            let signed = blob.and_then(|blob| {
+                blob.as_slice().encode(&mut to_sign).map_err(|_| ForgeErr)?;
+                Ok(to_sign)
+            });
+            async move { signed }
+        }
+    }
+
+    // Who's connecting with the victim's public key: its holder, or a
+    // forger signing with garbage or their own key.
+    enum Claim {
+        Holder,
+        Forged(Option<Box<russh::keys::PrivateKey>>),
+    }
+
+    async fn link_attempt(claim: Claim) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        use russh::client::{self, KeyboardInteractiveAuthResponse};
+        use russh::keys::PrivateKeyWithHashAlg;
+        let victim =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+        let nobody = public_key()?;
+        let recorded: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let rec = Arc::clone(&recorded);
+        let link: super::LinkFn<()> = Arc::new(move |(), code: String, key: crate::SshKey| {
+            let rec = Arc::clone(&rec);
+            Box::pin(async move {
+                if let Ok(mut r) = rec.lock() {
+                    r.push(format!("{code} {}", key.openssh()));
+                }
+                Ok(super::Linked::Signed(crate::identity::Identified {
+                    name: "mallory".to_owned(),
+                    account: None,
+                }))
+            })
+        });
+        let extras = super::Extras {
+            state: (),
+            screens: Arc::new(Vec::new()),
+            actions: Arc::new(Vec::new()),
+            identity: Some(knows_only(&nobody)?),
+            link: Some(link),
+            layout: None,
+        };
+        let addr = serve_with(content(), extras).await?;
+        let mut session =
+            client::connect(Arc::new(client::Config::default()), addr, Client).await?;
+        assert!(!session.authenticate_none("v").await?.success());
+        let res = match claim {
+            Claim::Forged(attacker) => session
+                .authenticate_publickey_with(
+                    "v",
+                    victim.public_key().clone(),
+                    None,
+                    &mut Forger(attacker.map(|key| *key)),
+                )
+                .await
+                .map_err(|_| "forger err")?,
+            Claim::Holder => {
+                session
+                    .authenticate_publickey(
+                        "v",
+                        PrivateKeyWithHashAlg::new(Arc::new(victim.clone()), None),
+                    )
+                    .await?
+            }
+        };
+        assert!(!res.success());
+        let kbd = session
+            .authenticate_keyboard_interactive_start("v", None)
+            .await?;
+        assert!(matches!(kbd, KeyboardInteractiveAuthResponse::Success));
+        let channel = session.channel_open_session().await?;
+        channel
+            .request_pty(false, "xterm", 80, 24, 0, 0, &[])
+            .await?;
+        channel.request_shell(false).await?;
+        for chunk in [&b"l"[..], b"good\r"] {
+            channel.data_bytes(chunk.to_vec()).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let got = recorded.lock().map_err(|e| e.to_string())?.clone();
+        let victim_ossh = crate::SshKey::from_public(victim.public_key())?
+            .openssh()
+            .to_owned();
+        assert!(got.iter().all(|g| g.ends_with(&victim_ossh)));
+        Ok(got)
+    }
+
+    #[tokio::test]
+    async fn only_a_key_its_visitor_holds_can_be_linked() -> TestResult {
+        let honest = link_attempt(Claim::Holder).await?;
+        assert_eq!(
+            honest.len(),
+            1,
+            "control: the real holder links: {honest:?}"
+        );
+        let garbage = link_attempt(Claim::Forged(None)).await?;
+        assert!(garbage.is_empty(), "garbage signature: {garbage:?}");
+        let attacker =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?;
+        let wrong = link_attempt(Claim::Forged(Some(Box::new(attacker)))).await?;
+        assert!(wrong.is_empty(), "attacker's own signature: {wrong:?}");
         Ok(())
     }
 }

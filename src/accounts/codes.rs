@@ -8,15 +8,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rand::RngExt as _;
+use rand::TryRng as _;
 
 // How long a code lasts.
 pub const LIFETIME: Duration = Duration::from_mins(10);
 
 // Crockford's base32: no I, L, O or U, so a code reads back unambiguously.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-// 8 characters, 40 bits.
-const LENGTH: usize = 8;
+// 12 characters, 60 bits: guessing them over SSH, at the hundreds a second
+// a connection limit allows, is out of reach even with every account's code
+// live at once (wrong ones are logged).
+const LENGTH: usize = 12;
 
 // Codes by their normalised text: the account, and when it expires. One
 // per account (a new one replaces it), so this holds at most one per
@@ -25,19 +27,27 @@ const LENGTH: usize = 8;
 pub struct Codes(Arc<Mutex<HashMap<String, (i64, Instant)>>>);
 
 impl Codes {
-    // A new code for `account` (shown as `ABCD-EFGH`), replacing its last.
+    // A new code for `account` (shown as `ABCD-EFGH-JKMN`), replacing its
+    // last; None if the system's randomness fails (no panic: fails closed).
     pub fn issue(&self, account: i64, now: Instant) -> Option<String> {
-        let mut rng = rand::rng();
-        let code: String = (0..LENGTH)
-            .filter_map(|_| ALPHABET.get(rng.random_range(0..ALPHABET.len())))
+        let mut bytes = [0_u8; LENGTH];
+        rand::rngs::SysRng.try_fill_bytes(&mut bytes).ok()?;
+        // 256 is a multiple of 32, so the low five bits pick evenly.
+        let code: String = bytes
+            .iter()
+            .filter_map(|b| ALPHABET.get(usize::from(b & 31)))
             .map(|&b| char::from(b))
             .collect();
         let mut codes = self.0.lock().ok()?;
         codes.retain(|_, (owner, expires)| *owner != account && *expires > now);
         codes.insert(code.clone(), (account, now.checked_add(LIFETIME)?));
         drop(codes);
-        let (start, end) = code.split_at(LENGTH / 2);
-        Some(format!("{start}-{end}"))
+        let groups: Vec<&str> = code
+            .as_bytes()
+            .chunks(4)
+            .filter_map(|g| std::str::from_utf8(g).ok())
+            .collect();
+        Some(groups.join("-"))
     }
 
     // The account a code is for, if it's live; it's used up either way.
@@ -72,7 +82,8 @@ mod tests {
         let codes = Codes::default();
         let now = Instant::now();
         let first = codes.issue(1, now).ok_or("no code")?;
-        assert_eq!(first.len(), 9, "ABCD-EFGH: {first}");
+        assert_eq!(first.len(), 14, "ABCD-EFGH-JKMN: {first}");
+        assert!(first.split('-').all(|group| group.len() == 4), "{first}");
         let code = codes.issue(1, now).ok_or("no code")?;
         assert_eq!(
             codes.take(&first, now),
