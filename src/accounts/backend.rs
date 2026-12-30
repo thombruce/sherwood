@@ -52,7 +52,7 @@ impl<St> Backend<St> {
 // Argon2 hashes and checks at once: each takes ~19 MiB, so a burst of logins
 // can't take the machine's memory (the per-client rate limit doesn't see a
 // burst spread over clients, or any client behind a proxy it can't see past).
-static CHECKS: Semaphore = Semaphore::const_new(4);
+pub(super) static CHECKS: Semaphore = Semaphore::const_new(4);
 
 // What an unknown name's password is checked against, so a login takes as
 // long whether or not the name exists (argon2's time would otherwise tell).
@@ -162,11 +162,15 @@ impl<St: Store> AuthnBackend for Backend<St> {
     }
 }
 
+/// Why accounts couldn't do something: say [`Busy`](Error::Busy) as "try
+/// again in a moment" (a 503), the rest as a failure (a 500).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
-    // The site's store failed (as text: its error type is the site's).
+    /// The site's store, or the sessions', failed (as text: its error type is
+    /// the site's).
     Store(String),
-    // Too many passwords being checked at once.
+    /// Too many passwords being checked at once.
     Busy,
 }
 

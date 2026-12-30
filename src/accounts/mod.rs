@@ -39,8 +39,9 @@ use axum::routing::{MethodRouter, get, post};
 use tower_sessions::{ExpiredDeletion, SessionStore};
 
 use crate::Site;
+pub use backend::Error;
 pub use rules::{check_name, check_password};
-pub use web::{SignUp, SignedUp};
+pub use web::{Field, SignUp, SignedUp};
 
 /// A site's account model: an `impl` on its own `User`, so Sherwood can
 /// sign it in.
@@ -55,6 +56,7 @@ pub trait Account: Clone + Send + Sync + 'static {
 }
 
 /// An insert's outcome: the new account, or its name taken.
+#[non_exhaustive]
 pub enum Inserted<A> {
     Made(A),
     Taken,
@@ -148,6 +150,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self.layers.push(Box::new(move |router| {
             router
                 .layer(from_fn(web::resolve::<St>))
+                .layer(from_fn(web::mark))
                 .layer(auth.clone())
                 .layer(from_fn(web::outage))
         }));

@@ -100,6 +100,8 @@ impl Store for Users {
 struct Sessions {
     store: MemoryStore,
     down: Arc<AtomicBool>,
+    // Every record saved, to look into.
+    saved: Arc<Mutex<Vec<Record>>>,
 }
 
 impl Sessions {
@@ -115,10 +117,13 @@ impl Sessions {
 impl SessionStore for Sessions {
     async fn create(&self, record: &mut Record) -> session_store::Result<()> {
         self.check()?;
-        self.store.create(record).await
+        self.store.create(record).await?;
+        self.saved.lock().await.push(record.clone());
+        Ok(())
     }
     async fn save(&self, record: &Record) -> session_store::Result<()> {
         self.check()?;
+        self.saved.lock().await.push(record.clone());
         self.store.save(record).await
     }
     async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
@@ -139,7 +144,8 @@ impl ExpiredDeletion for Sessions {
 }
 
 // A site with accounts: `/mine` for the signed in (its account's name),
-// `/hello` for anyone (a name if signed in), `/sign-up` open; and ada.
+// `/hello` for anyone (a name if signed in), `/sign-up` open, `/broken` a
+// bare 500; and ada.
 async fn site() -> Result<(Router, Users, Sessions), BoxError> {
     let users = Users::default();
     users.insert("ada", &HASH).await?;
@@ -167,6 +173,10 @@ async fn site() -> Result<(Router, Users, Sessions), BoxError> {
                 }),
             )
             .route(
+                "/broken",
+                routing::get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
                 "/sign-up",
                 axum::routing::post(
                     |sign_up: SignUp<Users>,
@@ -183,10 +193,12 @@ async fn site() -> Result<(Router, Users, Sessions), BoxError> {
                             }
                             Ok(SignedUp::Refused { field, message }) => (
                                 StatusCode::UNPROCESSABLE_ENTITY,
-                                format!("{field}: {message}"),
+                                format!("{field:?}: {message}"),
                             )
                                 .into_response(),
-                            Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+                            Err(err) => {
+                                (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+                            }
                         }
                     },
                 ),
@@ -397,6 +409,104 @@ async fn an_outage_says_so() -> Result<(), BoxError> {
     Ok(())
 }
 
+// Only the session layer's own empty 500 is the outage: a site's is its
+// own, left alone.
+#[tokio::test]
+async fn a_sites_own_failure_isnt_an_outage() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    let res = app.oneshot(get("/broken")?).await?;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_string(res).await?, "");
+    Ok(())
+}
+
+// A site's own frame sees who's signed in.
+#[tokio::test]
+async fn a_sites_own_frame_sees_the_account() -> Result<(), BoxError> {
+    let users = Users::default();
+    users.insert("ada", &HASH).await?;
+    let site = Site::new(&FIXTURES)
+        .accounts(Accounts::new(users, Sessions::default()))
+        .frame(|req: crate::FrameRequest| async move {
+            let who = req.extension::<Option<SignedIn<User>>>()?;
+            let name = who.map_or_else(|| "nobody".to_owned(), |SignedIn(user)| user.name);
+            Some(maud::html! { "custom: " (name) })
+        });
+    let app = site.router(&site.load()?);
+    let page = body_string(app.clone().oneshot(get("/")?).await?).await?;
+    assert!(page.contains("custom: nobody"), "{page}");
+    let cookie = sign_in(&app, "ada", PASSWORD).await?;
+    let req = with(&cookie, get_builder("/")).body(axum::body::Body::empty())?;
+    let page = body_string(app.oneshot(req).await?).await?;
+    assert!(
+        page.contains("custom: ada") && !page.contains("Log out"),
+        "{page}"
+    );
+    Ok(())
+}
+
+// An unknown name's login is checked like a known one's (against a dummy
+// hash, so it takes as long): with every check taken, it waits its turn and
+// is told Busy, not refused at once.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_name_is_checked_too_and_busy_says_so() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    let held = super::backend::CHECKS.acquire_many(4).await?;
+    let res = app
+        .oneshot(post("/login", "username=nobody&password=correct+horse")?)
+        .await?;
+    drop(held);
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body_string(res).await?.contains("Busy"));
+    Ok(())
+}
+
+// A session holds a digest of the password hash, never the hash.
+#[tokio::test]
+async fn sessions_hold_a_digest_not_the_hash() -> Result<(), BoxError> {
+    let (app, _, sessions) = site().await?;
+    sign_in(&app, "ada", PASSWORD).await?;
+    // The hash's first bytes ("$argon2id$"), as a session's JSON holds bytes.
+    let start = HASH
+        .bytes()
+        .take(10)
+        .map(|b| b.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let saved = sessions.saved.lock().await;
+    let data: Vec<String> = saved
+        .iter()
+        .flat_map(|r| r.data.values())
+        .map(ToString::to_string)
+        .collect();
+    drop(saved);
+    assert!(data.iter().any(|d| d.contains("auth_hash")), "{data:?}");
+    assert!(!data.iter().any(|d| d.contains(&start)), "{data:?}");
+    Ok(())
+}
+
+// Logins are limited to 5 a minute per client.
+#[tokio::test]
+async fn logins_are_rate_limited() -> Result<(), BoxError> {
+    let (app, _, _) = site().await?;
+    let client = std::net::SocketAddr::from(([8, 8, 8, 8], 1234));
+    let app = app.layer(axum::extract::connect_info::MockConnectInfo(client));
+    let mut statuses = Vec::new();
+    for _ in 0..6 {
+        let res = app
+            .clone()
+            .oneshot(post("/login", "username=ada&password=wrong+horse")?)
+            .await?;
+        statuses.push(res.status());
+    }
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+    Ok(())
+}
+
 // The commands make and change accounts, keeping the rules; and a site's
 // own sign-up makes one and signs it in.
 #[tokio::test]
@@ -434,7 +544,7 @@ async fn accounts_are_made_by_command_or_sign_up() -> Result<(), BoxError> {
         .clone()
         .oneshot(post("/sign-up", "name=Ada&password=correct+horse")?)
         .await?;
-    assert_eq!(body_string(res).await?, "name: That name is taken.");
+    assert_eq!(body_string(res).await?, "Name: That name is taken.");
     let res = app
         .clone()
         .oneshot(post("/sign-up", "name=eve&password=short")?)

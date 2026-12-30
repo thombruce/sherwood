@@ -15,30 +15,41 @@ use tower_sessions::Session;
 
 use super::backend::{self, AuthSession, Credentials, Signed};
 use super::rules::{after_login, check_name, check_password};
-use super::{Account, Inserted, Store};
+use super::{Account, Inserted, SignedIn, Store};
 use crate::{FrameRequest, Htmx, Retarget, SiteContent, page};
 
 // Where a login goes without a `next`, from `Accounts::home`.
 #[derive(Clone, Copy)]
 pub struct Home(pub &'static str);
 
-// Who's signed in, for `SignedIn` and the nav (the site's own model), and
-// whether anyone is, for `require` (which doesn't know the model's type).
-#[derive(Clone)]
-struct Current<A>(Option<A>);
+// Whether anyone is signed in, for `require` (which doesn't know the
+// model's type).
 #[derive(Clone, Copy)]
 struct Anyone(bool);
 
-// Inside the auth layer: the session's account, for everything after.
+// Inside the auth layer: the session's account, for everything after, as
+// `Option<SignedIn<A>>` (public, so a site's own frame can read it).
 pub async fn resolve<St: Store>(auth: AuthSession<St>, mut req: Request, next: Next) -> Response {
-    let account = auth.user().await.map(|signed| signed.account);
+    let account = auth.user().await.map(|signed| SignedIn(signed.account));
     req.extensions_mut().insert(Anyone(account.is_some()));
-    req.extensions_mut().insert(Current(account));
+    req.extensions_mut().insert(account);
     next.run(req).await
 }
 
 pub fn current<A: Account>(parts: &Parts) -> Option<A> {
-    parts.extensions.get::<Current<A>>()?.0.clone()
+    let signed = parts.extensions.get::<Option<SignedIn<A>>>()?;
+    signed.as_ref().map(|SignedIn(account)| account.clone())
+}
+
+// A response from inside the auth layer: the site's own, never the outage.
+#[derive(Clone, Copy)]
+struct Inside;
+
+// Just inside the auth layer: marks every response that got past it.
+pub async fn mark(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.extensions_mut().insert(Inside);
+    res
 }
 
 // `signed_in`'s guard. Signed out, a page goes to the login (coming back
@@ -103,11 +114,14 @@ const UNAVAILABLE: &str = "This site can't reach its database right now. Try aga
 // With the database down, the session layer answers first, before any page
 // renders: an empty 500, even for a content page or the stylesheet. This
 // (outside it) puts the message there; for htmx, as the whole page (a
-// fragment's target, a row, would get a page's nav and heading).
+// fragment's target, a row, would get a page's nav and heading). Only the
+// session layer's own: a response from inside it (`mark`), a site's empty
+// 500 included, is left alone.
 pub async fn outage(content: SiteContent, hx: Htmx, req: Request, next: Next) -> Response {
     let res = next.run(req).await;
     if res.status() != StatusCode::INTERNAL_SERVER_ERROR
         || res.body().size_hint().exact() != Some(0)
+        || res.extensions().get::<Inside>().is_some()
     {
         return res;
     }
@@ -120,8 +134,8 @@ pub async fn outage(content: SiteContent, hx: Htmx, req: Request, next: Next) ->
 }
 
 fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
-    let body = html! { h1 { "Log in" } p role="alert" { (text) } p { a href="/" { "Home" } } };
-    (status, Html(page("Log in", &body, content))).into_response()
+    let body = html! { h1 { "Unavailable" } p role="alert" { (text) } p { a href="/" { "Home" } } };
+    (status, Html(page("Unavailable", &body, content))).into_response()
 }
 
 fn failed(content: &SiteContent, err: &dyn std::fmt::Display) -> Response {
@@ -131,9 +145,9 @@ fn failed(content: &SiteContent, err: &dyn std::fmt::Display) -> Response {
 
 // The nav's account line: who's signed in and Log out, else Log in.
 pub async fn nav<S, A: Account>(req: FrameRequest<S>) -> Option<Markup> {
-    let current = req.extension::<Current<A>>()?;
+    let current = req.extension::<Option<SignedIn<A>>>()?;
     Some(html! {
-        @if let Some(account) = current.0 {
+        @if let Some(SignedIn(account)) = current {
             "Signed in as " strong { (account.name()) } " · "
             form method="post" action="/logout" { button.button-link { "Log out" } }
         } @else {
@@ -259,46 +273,50 @@ pub struct SignUp<St: Store> {
 }
 
 /// What [`SignUp::create`] did.
+#[non_exhaustive]
 pub enum SignedUp<A> {
     /// Made and signed in.
     Made(A),
-    /// Not made: which field (`"name"` or `"password"`) and why.
-    Refused {
-        field: &'static str,
-        message: &'static str,
-    },
+    /// Not made: which field, and why (a sentence for the form).
+    Refused { field: Field, message: &'static str },
+}
+
+/// A sign-up form's field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Field {
+    Name,
+    Password,
 }
 
 impl<St: Store> SignUp<St> {
     /// # Errors
-    /// The store failed, or too many passwords were being hashed at once.
+    /// [`Error::Busy`](super::Error::Busy) when too many passwords are being
+    /// hashed at once (say "try again"), else the store or sessions failing.
     pub async fn create(
         &self,
         name: &str,
         password: &str,
-    ) -> Result<SignedUp<St::Account>, String> {
+    ) -> Result<SignedUp<St::Account>, backend::Error> {
         let name = name.trim();
         let refused = |field, message| Ok(SignedUp::Refused { field, message });
         if let Err(message) = check_name(name) {
-            return refused("name", message);
+            return refused(Field::Name, message);
         }
         if let Err(message) = check_password(password) {
-            return refused("password", message);
+            return refused(Field::Password, message);
         }
-        let hash = backend::hash(password)
-            .await
-            .map_err(|err| err.to_string())?;
+        let hash = backend::hash(password).await?;
         let store = &self.auth.backend().store;
-        let account = match store
-            .insert(name, &hash)
-            .await
-            .map_err(|err| err.to_string())?
-        {
+        let inserted = store.insert(name, &hash).await;
+        let account = match inserted.map_err(|err| backend::Error::Store(err.to_string()))? {
             Inserted::Made(account) => account,
-            Inserted::Taken => return refused("name", "That name is taken."),
+            Inserted::Taken => return refused(Field::Name, "That name is taken."),
         };
         let signed = Signed::new(account.clone());
-        sign_in(&self.auth, &self.session, &signed).await?;
+        sign_in(&self.auth, &self.session, &signed)
+            .await
+            .map_err(backend::Error::Store)?;
         Ok(SignedUp::Made(account))
     }
 }

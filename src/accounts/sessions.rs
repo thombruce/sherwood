@@ -4,8 +4,10 @@
 // was deleted (a logout, a new id at login) would write it back, signed in:
 // a stolen cookie would outlive Log out.
 // ponytail: load, then save: a delete landing between the two (microseconds,
-// not a whole request) can still be undone. An update-only save in the store
-// (`UPDATE … WHERE id`) closes it, if a site ever needs that.
+// not a whole request) can still be undone, and a signed-in request costs a
+// round trip more (four: the session, the account, this load, the save,
+// assets included). An update-only save in the store (`UPDATE … WHERE id`)
+// closes the window and saves the trip, if a site ever needs that.
 use std::sync::Arc;
 use std::time::Duration;
 

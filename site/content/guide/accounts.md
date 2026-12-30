@@ -94,6 +94,21 @@ async fn show(SignedIn(user): SignedIn<User>) -> Response { /* user's own */ }
 async fn book(user: Option<SignedIn<User>>) -> Response { /* signed in or not */ }
 ```
 
+Name your own `User` type in `SignedIn<User>`. Any other type finds no one: a 401 on a `signed_in` route, or `None`.
+
+Layers you add with `.layer` *before* `.accounts(…)` run inside it and see the account; layers added after it don't.
+
+## Your own nav
+
+The nav's account line is "Signed in as ada · Log out", or "Log in". To say more (an "SSH keys" link, "Sign up"), set your own `frame`, before or after `.accounts(…)`. It reads the account like this:
+
+```rust
+.frame(|req: FrameRequest<Pool>| async move {
+    let who = req.extension::<Option<SignedIn<User>>>()?;
+    Some(html! { @if let Some(SignedIn(user)) = who { "Signed in as " (user.username) /* … */ } })
+})
+```
+
 When someone signed out opens a `signed_in` page, it goes to `/login` and comes back afterwards. A post goes back to the page it was posted from. htmx requests are sent to the login as a whole-page visit. Login takes a `next` only if it's a path on your site.
 
 ## Making accounts
@@ -104,7 +119,8 @@ To keep sign-up closed, run the commands from your `main`. The password comes fr
 if let [command, name] = args.as_slice() {
     let mut password = String::new();
     std::io::stdin().read_line(&mut password)?;
-    println!("{}", sherwood::accounts::cli::run(&pool, command, name, password.trim_end()).await?);
+    let password = password.trim_end_matches(['\n', '\r']); // just the newline: spaces are the password's
+    println!("{}", sherwood::accounts::cli::run(&pool, command, name, password).await?);
 }
 ```
 
@@ -114,17 +130,23 @@ read -rs pw && printf '%s' "$pw" | mysite add-user ada
 
 `set-password NAME` changes a password and signs that account's sessions out.
 
-For open sign-up, write your own route and use `SignUp`. It checks the name (3–30 letters, digits, `-` or `_`) and the password (8–1024 characters), stores the account, and signs it in:
+For open sign-up, write your own route and use `SignUp`. It checks the name (3–30 letters, digits, `-` or `_`) and the password (8–1024 characters), stores the account, and signs it in. Rate-limit the route: each sign-up hashes a password, and hashing shares its 4 slots with logins.
 
 ```rust
+.route("/signup", get(sign_up_form).post(sign_up))
+.rate_limit("/signup", 5)
+
 async fn sign_up(sign_up: SignUp<Pool>, Form(form): Form<NewAccount>) -> Response {
     match sign_up.create(&form.name, &form.password).await {
         Ok(SignedUp::Made(_)) => Redirect::to("/book").into_response(),
-        Ok(SignedUp::Refused { field, message }) => /* the form, `field` marked */,
+        Ok(SignedUp::Refused { field, message }) => /* the form, `field` (Field::Name or Password) marked */,
+        Err(accounts::Error::Busy) => /* a 503: try again in a moment */,
         Err(err) => /* a 500 */,
     }
 }
 ```
+
+`/login`'s limit is Sherwood's: 5 a minute per client.
 
 ## Testing
 
