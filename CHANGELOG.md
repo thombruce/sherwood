@@ -12,18 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `Retarget`: swap a fragment answer somewhere other than the request's
-  target (`HX-Retarget` and `HX-Reswap`), say a failure into a status
+  target (`HX-Retarget` and `HX-Reswap`, with `HX-Reselect: unset` so an
+  inherited `hx-select` can't filter it away), say a failure into a status
   line: `(StatusCode::INTERNAL_SERVER_ERROR, Retarget::new("#status",
   "innerHTML"), Html(…))`.
-- `sherwood::form`: `error(field, message)`, a field's error message as
-  an alert with an id, and `error_id(field)` for the input's
-  `aria-describedby`.
 - `sherwood::testing`, behind the `testing` feature: `get`, `post` (a
   form post from the same site, through the cross-origin check),
-  `post_builder`, `htmx` (as htmx sends a request for part of a page) and
+  `get_builder` and `post_builder` (to add a `Cookie`), `htmx` (as htmx sends a request for part of a page) and
   `body_string`, for sites' router tests.
-- Guide: Forms (on the Routes page), `Retarget` under htmx, and the
-  testing helpers.
+- Guide: `Retarget` under htmx, and the testing helpers.
 
 ## [0.11.1] - 2026-12-28
 

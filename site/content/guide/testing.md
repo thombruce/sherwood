@@ -8,11 +8,11 @@ A site is tested without a port: build its router and send it requests with `tow
 
 ```toml
 [dev-dependencies]
-sherwood = { version = "0.11", features = ["testing"] }
+sherwood = { version = "0.11.2", features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }
 ```
 
-`sherwood::testing` builds requests as a browser sends them, and reads a response's body: `get(uri)`; `post(uri, form)`, a form post from the same site, so it passes the cross-origin check (`post_builder` to add a `Cookie`); `htmx(request)`, as htmx sends it for part of a page; and `body_string(response)`.
+`sherwood::testing` builds requests as a browser sends them, and reads a response's body: `get(uri)`; `post(uri, form)`, a form post from the same site, so it passes the cross-origin check (`get_builder` and `post_builder` to add a `Cookie`); `htmx(request)`, as htmx sends it for part of a page; and `body_string(response)`.
 
 Build the `Site` in a function, so `main` and the tests share it:
 
@@ -68,7 +68,7 @@ let app = site.router(&site.load()?);
 
 ## Sessions
 
-There's no browser to keep cookies: read `Set-Cookie` from one response and send it as `Cookie` on the next (`post_builder(uri).header(COOKIE, …)`). A post made otherwise needs the header a browser sends to pass the cross-origin check (`Sec-Fetch-Site: same-origin`), which `post` adds.
+There's no browser to keep cookies: read `Set-Cookie` from one response and send it as `Cookie` on the next (`get_builder(uri)` or `post_builder(uri)`, then `.header(COOKIE, …)`). A post made otherwise needs the header a browser sends to pass the cross-origin check (`Sec-Fetch-Site: same-origin`), which `post` adds.
 
 ## Rate limits
 

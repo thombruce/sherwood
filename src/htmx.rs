@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::sync::LazyLock;
 
 use axum::extract::{FromRequestParts, RawQuery};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, header, request::Parts};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, IntoResponseParts, Response, ResponseParts};
 
 use crate::assets;
@@ -78,8 +78,8 @@ pub async fn vary(mut res: Response) -> Response {
 /// ```
 ///
 /// A fragment answer that fails should be a fragment too (an error message
-/// for the target), or set `HX-Retarget: body` and `HX-Reswap: innerHTML`
-/// to show a whole page instead: with [`Site::htmx`](crate::Site::htmx),
+/// for the target, or elsewhere with [`Retarget`]), or a whole page with
+/// `Retarget::new("body", "innerHTML")`: with [`Site::htmx`](crate::Site::htmx),
 /// htmx swaps error responses into the request's target like any other.
 /// The engine's own 404 shows as the whole page; its 429 replaces the
 /// target's contents.
@@ -151,7 +151,13 @@ impl<S: Send + Sync> FromRequestParts<S> for Htmx {
 /// ```
 ///
 /// Only for fragment answers: a page answering a boosted request would be
-/// swapped into the target too.
+/// swapped into the target too. It also sends `HX-Reselect: unset`, so an
+/// `hx-select` the triggering element inherits doesn't filter the answer
+/// down to nothing.
+///
+/// A header carries only visible ASCII: a selector or swap with anything
+/// else (`#café`) can't be sent, and the response becomes a 500 saying so
+/// (logged), rather than a panic.
 #[derive(Clone, Copy, Debug)]
 #[must_use]
 pub struct Retarget {
@@ -168,17 +174,29 @@ impl Retarget {
 }
 
 impl IntoResponseParts for Retarget {
-    type Error = Infallible;
+    type Error = (StatusCode, &'static str);
 
-    fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Infallible> {
+    fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
+        let (Ok(target), Ok(swap)) = (
+            HeaderValue::from_str(self.target),
+            HeaderValue::from_str(self.swap),
+        ) else {
+            tracing::error!(
+                "Retarget can't send {:?} / {:?} as headers",
+                self.target,
+                self.swap
+            );
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "A response's htmx target isn't a valid header.",
+            ));
+        };
         let headers = res.headers_mut();
+        headers.insert(HeaderName::from_static("hx-retarget"), target);
+        headers.insert(HeaderName::from_static("hx-reswap"), swap);
         headers.insert(
-            HeaderName::from_static("hx-retarget"),
-            HeaderValue::from_static(self.target),
-        );
-        headers.insert(
-            HeaderName::from_static("hx-reswap"),
-            HeaderValue::from_static(self.swap),
+            HeaderName::from_static("hx-reselect"),
+            HeaderValue::from_static("unset"),
         );
         Ok(res)
     }
@@ -231,8 +249,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retarget_sets_where_and_how_to_swap() {
+    fn retarget_sets_where_and_how_to_swap_unfiltered() {
         let res = (Retarget::new("#status", "innerHTML"), "Failed").into_response();
+        assert_eq!(
+            res.headers().get("hx-reselect").map(HeaderValue::as_bytes),
+            Some(&b"unset"[..])
+        );
         assert_eq!(
             res.headers().get("hx-retarget").map(HeaderValue::as_bytes),
             Some(&b"#status"[..])
@@ -241,6 +263,14 @@ mod tests {
             res.headers().get("hx-reswap").map(HeaderValue::as_bytes),
             Some(&b"innerHTML"[..])
         );
+    }
+
+    // A selector a header can't carry is a 500, not a panic.
+    #[test]
+    fn retarget_refuses_what_a_header_cant_carry() {
+        let res = (Retarget::new("#café", "innerHTML"), "Failed").into_response();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(res.headers().get("hx-retarget").is_none());
     }
 
     #[test]

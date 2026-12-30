@@ -1,14 +1,16 @@
-// Requests as a browser sends them, and a response's body, for a site's
-// router tests (`oneshot`). Behind the `testing` feature: a site enables it
-// in its dev-dependencies.
+//! Requests as a browser sends them, and a response's body, for a site's
+//! router tests (`oneshot`).
+//!
+//! Behind the `testing` feature: enable it in a site's dev-dependencies,
+//! `sherwood = { version = "0.11.2", features = ["testing"] }`.
 
 use axum::body::Body;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Request, request};
 use axum::response::Response;
 
-/// Errors a test can `?`.
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+/// Errors a test can `?` (axum's).
+pub use axum::BoxError;
 
 /// A GET of `uri`.
 ///
@@ -16,7 +18,14 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// If `uri` isn't one.
 pub fn get(uri: &str) -> Result<Request<Body>, axum::http::Error> {
-    Request::builder().uri(uri).body(Body::empty())
+    get_builder(uri).body(Body::empty())
+}
+
+/// The builder [`get`] uses, for a request it doesn't make: a signed-in
+/// page's, with a `Cookie`, say.
+#[must_use]
+pub fn get_builder(uri: &str) -> request::Builder {
+    Request::builder().uri(uri)
 }
 
 /// A form post to `uri`, `form` already encoded (`"title=Milk&due="`), from
@@ -30,6 +39,7 @@ pub fn post(uri: &str, form: &str) -> Result<Request<Body>, axum::http::Error> {
 }
 
 /// The builder [`post`] uses, for a request it doesn't make: a `Cookie`, say.
+#[must_use]
 pub fn post_builder(uri: &str) -> request::Builder {
     Request::builder()
         .method("POST")
