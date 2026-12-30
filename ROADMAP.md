@@ -461,6 +461,37 @@ Not planned; recorded so they're picked up when a site needs them.
 Deliberately skipped: a plugin system, config files beyond environment
 variables, a bespoke auth system.
 
+## Accounts in the engine (0.12; decided 2026-12-30)
+
+Accounts move from sites into Sherwood. The guestbook and Waymark each wrote
+their own, and a security review of Waymark's found about 11 bugs, all in
+the generic parts, which the guestbook mostly still has. Sherwood already
+owned the SSH half (`ssh_identity`, `ScreenContext::user`,
+`Action::signed_in`), and linking a key by proof of possession (#55) needs
+the engine.
+
+- **Storage stays the site's.** It keeps its own tables, migrations and
+  model, and implements `Account` and `Store`, the way a Rails concern
+  works: required methods are plain storage, and everything else is
+  provided. Sherwood ships no SQL and no migrations. Session storage is any
+  `tower_sessions` store.
+- **Policy stays the site's:** who may sign up (`SignUp`, or `cli` for
+  closed sign-up), and what an account may see or change.
+- **Picks:**
+  - axum-login is kept inside Sherwood, never in its API;
+  - handlers and screens get the site's own model (`SignedIn<User>`);
+  - routes are guarded per route (`signed_in(…)`);
+  - Sherwood's own login form, with a hook when a site needs one;
+  - fixed rules for names and passwords;
+  - #55 in the same release.
+- **The stack:**
+  1. the HTTP side (`accounts` feature);
+  2. SSH screens get the account, plus `/keys` (the breaking change, hence
+     0.12);
+  3. #55.
+
+  Then the guestbook moves onto it (its bugs go by deletion), then Waymark.
+
 ## The second site: a guestbook with accounts
 
 Built as an app to drive steps 3–5. When it is built without workarounds,

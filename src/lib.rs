@@ -38,6 +38,8 @@ use tower::{Layer, Service};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
+#[cfg(feature = "accounts")]
+pub mod accounts;
 mod assets;
 mod client_ip;
 pub mod content;
@@ -187,6 +189,9 @@ pub struct Site<S = ()> {
     // Set by `serve` from `$TRUSTED_PROXY_HEADER` and `$RATE_LIMIT`.
     trusted_proxy_header: Option<HeaderName>,
     rate_limiter: Option<rate_limit::Limiter>,
+    // Expired sessions' hourly sweep, from `accounts`, started by `serve`.
+    #[cfg(feature = "accounts")]
+    sweep: Option<accounts::Sweep>,
 }
 
 impl Site {
@@ -223,6 +228,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             htmx: false,
             trusted_proxy_header: None,
             rate_limiter: None,
+            #[cfg(feature = "accounts")]
+            sweep: None,
         }
     }
 
@@ -601,6 +608,10 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let content = self.load()?;
         for limiter in self.route_limits.iter().filter_map(|(_, l)| l.clone()) {
             tokio::spawn(rate_limit::sweep(limiter));
+        }
+        #[cfg(feature = "accounts")]
+        if let Some(sweep) = &self.sweep {
+            sweep();
         }
         let app = self.router(&content);
 

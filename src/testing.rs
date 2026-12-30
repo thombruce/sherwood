@@ -67,6 +67,104 @@ pub async fn body_string(res: Response) -> Result<String, BoxError> {
     Ok(String::from_utf8(bytes.to_vec())?)
 }
 
+/// Signs `name` in through `/login` (with `Site::accounts`): the session's
+/// `Cookie` header, to add to the requests that follow.
+///
+/// # Errors
+///
+/// If the login doesn't take (a wrong password, say), or the request fails.
+#[cfg(feature = "accounts")]
+pub async fn sign_in(
+    app: &axum::Router,
+    name: &str,
+    password: &str,
+) -> Result<axum::http::HeaderValue, BoxError> {
+    use tower::ServiceExt as _;
+    let form = form_urlencoded::Serializer::new(String::new())
+        .append_pair("username", name)
+        .append_pair("password", password)
+        .finish();
+    let res = app.clone().oneshot(post("/login", &form)?).await?;
+    let cookie = res
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .filter(|_| res.status() == axum::http::StatusCode::SEE_OTHER)
+        .ok_or_else(|| format!("{name} wasn't signed in: {}", res.status()))?;
+    Ok(axum::http::HeaderValue::from_str(cookie)?)
+}
+
+/// Checks a site's [`Store`](crate::accounts::Store) keeps what Sherwood
+/// relies on.
+///
+/// Names found and taken ignoring case, ids found, a password hash set (and
+/// an unknown name's not). Run it against the site's own database in a test:
+/// it adds an account named `contract-check`.
+///
+/// # Errors
+///
+/// What the store got wrong, or its own error.
+#[cfg(feature = "accounts")]
+pub async fn accounts_contract<St: crate::accounts::Store>(store: &St) -> Result<(), BoxError> {
+    use crate::accounts::{Account as _, Inserted};
+    let made = match store
+        .insert("Contract-Check", "hash-1")
+        .await
+        .map_err(text)?
+    {
+        Inserted::Made(account) => account,
+        Inserted::Taken => return Err("insert: a new name was taken".into()),
+    };
+    if made.name() != "Contract-Check" || made.password_hash() != "hash-1" {
+        return Err("insert: the account made isn't the name and hash given".into());
+    }
+    if !matches!(
+        store
+            .insert("contract-check", "hash-2")
+            .await
+            .map_err(text)?,
+        Inserted::Taken
+    ) {
+        return Err("insert: a name differing only in case wasn't taken".into());
+    }
+    let found = store.by_name("CONTRACT-CHECK").await.map_err(text)?;
+    if found.as_ref().map(crate::accounts::Account::id) != Some(made.id()) {
+        return Err("by_name: a name in another case wasn't found".into());
+    }
+    if store.by_id(made.id()).await.map_err(text)?.is_none() {
+        return Err("by_id: the account wasn't found".into());
+    }
+    if !store
+        .set_password_hash("contract-CHECK", "hash-3")
+        .await
+        .map_err(text)?
+    {
+        return Err("set_password_hash: a name in another case wasn't found".into());
+    }
+    let changed = store.by_id(made.id()).await.map_err(text)?;
+    if changed
+        .as_ref()
+        .map(crate::accounts::Account::password_hash)
+        != Some("hash-3")
+    {
+        return Err("set_password_hash: the hash didn't change".into());
+    }
+    if store
+        .set_password_hash("contract-nobody", "hash")
+        .await
+        .map_err(text)?
+    {
+        return Err("set_password_hash: an unknown name said changed".into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "accounts")]
+fn text(err: impl std::fmt::Display) -> BoxError {
+    err.to_string().into()
+}
+
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
