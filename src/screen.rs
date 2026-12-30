@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ratatui::text::Text;
@@ -30,13 +31,24 @@ pub struct ScreenContext<S = ()> {
 
 impl<S> ScreenContext<S> {
     /// The visitor's account, the site's own model (`ctx.account::<User>()`),
-    /// if their key is linked to one (`Site::ssh_keys`). Name your own type:
-    /// any other finds no one.
+    /// if their key is linked to one (`Site::ssh_keys`). Name the type your
+    /// `Store`'s `Account` is, itself (not `Arc<User>`): any other finds no
+    /// one, and logs a warning once.
     #[must_use]
     pub fn account<A: Clone + 'static>(&self) -> Option<A> {
-        self.account.as_ref()?.downcast_ref::<A>().cloned()
+        let found = self.account.as_ref()?.downcast_ref::<A>().cloned();
+        if found.is_none() && !WRONG_TYPE.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "ScreenContext::account::<{}>(): the account is another type (the Store's Account)",
+                std::any::type_name::<A>()
+            );
+        }
+        found
     }
 }
+
+// Whether `account` has warned of a wrong type, so it warns once.
+static WRONG_TYPE: AtomicBool = AtomicBool::new(false);
 
 type Loaded = Result<Text<'static>, String>;
 
@@ -83,7 +95,7 @@ impl Action {
     }
 
     /// Offer it only to visitors recognised by their SSH key
-    /// (`Site::ssh_identity`).
+    /// (`Site::ssh_identity`, or `Site::ssh_keys`).
     #[must_use]
     pub const fn signed_in(mut self) -> Self {
         self.signed_in = true;

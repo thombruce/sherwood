@@ -157,6 +157,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 .layer(from_fn(web::outage))
         }));
         self.sweep = Some(sessions::sweeper(sessions));
+        self.with_accounts = true;
         if self.frame.is_none() {
             self.frame = Some(crate::frame::boxed(web::nav::<S, St::Account>));
         }

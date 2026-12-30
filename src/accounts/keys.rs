@@ -10,17 +10,39 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use maud::{Markup, html};
 
-use super::{Account, SignedIn, Store, signed_in};
+use super::{Account, Inserted, SignedIn, Store, signed_in};
 use crate::identity::Identified;
-use crate::{Site, SiteContent, page};
+use crate::{Site, SiteContent, SshKey, page};
 
-/// One of an account's linked keys, as the keys page lists it.
-#[derive(Clone, Debug)]
+/// One of an account's linked keys, as the keys page lists it:
+/// `Key::new(id, fingerprint)`, and `.added("30 Dec")` if the site keeps
+/// the date.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Key {
     /// The key's id in the site's table, for removing it.
     pub id: i64,
     /// `SHA256:…`, as `ssh-keygen -l` shows it.
     pub fingerprint: String,
+    /// When it was linked, as the page should say it ("30 Dec").
+    pub added: Option<String>,
+}
+
+impl Key {
+    #[must_use]
+    pub fn new(id: i64, fingerprint: impl Into<String>) -> Self {
+        Self {
+            id,
+            fingerprint: fingerprint.into(),
+            added: None,
+        }
+    }
+
+    #[must_use]
+    pub fn added(mut self, when: impl Into<String>) -> Self {
+        self.added = Some(when.into());
+        self
+    }
 }
 
 /// A site's SSH key storage, in its own SQL, beside its [`Store`].
@@ -34,6 +56,15 @@ pub trait KeyStore: Store {
         &self,
         fingerprint: &str,
     ) -> impl Future<Output = Result<Option<Self::Account>, Self::Error>> + Send;
+
+    /// Links `key` (`key.openssh()` to keep, `key.fingerprint()` unique and
+    /// looked up) to `account`: [`Inserted::Taken`] if it's linked to any
+    /// account already. Called once the visitor has proved they hold it.
+    fn link_key(
+        &self,
+        account: i64,
+        key: &SshKey,
+    ) -> impl Future<Output = Result<Inserted<Key>, Self::Error>> + Send;
 
     /// An account's keys, in the order they were linked.
     fn keys(&self, account: i64) -> impl Future<Output = Result<Vec<Key>, Self::Error>> + Send;
@@ -53,7 +84,7 @@ struct Keys<St>(St);
 
 // Set when the site has a keys page, so the nav's account line links it.
 #[derive(Clone, Copy)]
-pub struct KeysPage;
+pub(super) struct KeysPage;
 
 impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// Sign SSH visitors in by their keys, linked to accounts in the site's
@@ -61,12 +92,18 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// account, as `ScreenContext::user` (its name) and
     /// `ScreenContext::account` (the site's model). Adds `/keys`, an
     /// account's keys (to remove one), and "SSH keys" to the nav's account
-    /// line. Needs [`Site::accounts`]. Replaces any `Site::ssh_identity`.
+    /// line. Needs [`Site::accounts`], with the same store's `Account` type;
+    /// it is the SSH identity, so not with `Site::ssh_identity` (`load`
+    /// refuses either).
     ///
     /// An open SSH session keeps its account until it disconnects, a key
     /// removed meanwhile included.
     #[must_use]
     pub fn ssh_keys<St: KeyStore>(mut self, store: St) -> Self {
+        self.identity_from = Some(crate::IdentityFrom::and(
+            self.identity_from,
+            crate::IdentityFrom::Keys,
+        ));
         let lookup = store.clone();
         self.identity = Some(Arc::new(move |_, key| {
             let store = lookup.clone();
@@ -130,7 +167,7 @@ async fn unlink<St: KeyStore>(
     }
 }
 
-fn body(keys: &[Key]) -> Markup {
+pub(super) fn body(keys: &[Key]) -> Markup {
     html! {
         h1 { "SSH keys" }
         p { "A key linked here signs you in when you connect over SSH with it." }
@@ -140,7 +177,9 @@ fn body(keys: &[Key]) -> Markup {
             ul {
                 @for key in keys {
                     li {
-                        code { (key.fingerprint) } " "
+                        code { (key.fingerprint) }
+                        @if let Some(added) = &key.added { ", added " (added) }
+                        " "
                         form method="post" action={ "/keys/" (key.id) "/delete" } {
                             button.button-link aria-label={ "Remove " (key.fingerprint) } { "Remove" }
                         }

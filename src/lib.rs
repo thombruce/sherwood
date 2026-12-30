@@ -192,6 +192,31 @@ pub struct Site<S = ()> {
     // Expired sessions' hourly sweep, from `accounts`, started by `serve`.
     #[cfg(feature = "accounts")]
     sweep: Option<accounts::Sweep>,
+    // What `load` checks fit together: which SSH lookups were set, and
+    // whether `accounts` was called.
+    identity_from: Option<IdentityFrom>,
+    #[cfg(feature = "accounts")]
+    with_accounts: bool,
+}
+
+// Which of `ssh_identity` (names) and `ssh_keys` set the SSH lookup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdentityFrom {
+    Names,
+    // Set by `ssh_keys`, an `accounts` feature.
+    #[cfg_attr(not(feature = "accounts"), allow(dead_code))]
+    Keys,
+    Both,
+}
+
+impl IdentityFrom {
+    // After `current`, `this` is set too.
+    fn and(current: Option<Self>, this: Self) -> Self {
+        match current {
+            Some(current) if current != this => Self::Both,
+            _ => this,
+        }
+    }
 }
 
 impl Site {
@@ -230,6 +255,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             rate_limiter: None,
             #[cfg(feature = "accounts")]
             sweep: None,
+            identity_from: None,
+            #[cfg(feature = "accounts")]
+            with_accounts: false,
         }
     }
 
@@ -306,6 +334,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         E: fmt::Display,
     {
         self.identity = Some(identity::boxed(identify));
+        self.identity_from = Some(IdentityFrom::and(self.identity_from, IdentityFrom::Names));
         self
     }
 
@@ -451,6 +480,26 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
+    // `ssh_keys` needs `accounts` (its page is for the signed in), and is the
+    // SSH identity itself: with `ssh_identity` too, one would silently
+    // replace the other.
+    #[cfg(feature = "accounts")]
+    fn check_accounts(&self) -> Result<(), String> {
+        let keys = matches!(
+            self.identity_from,
+            Some(IdentityFrom::Keys | IdentityFrom::Both)
+        );
+        if keys && !self.with_accounts {
+            return Err("ssh_keys needs accounts: call Site::accounts too".to_owned());
+        }
+        if self.identity_from == Some(IdentityFrom::Both) {
+            return Err(
+                "ssh_keys and ssh_identity are both set: ssh_keys is the SSH identity".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     /// Discover all content. Content at a registered path is skipped (with a
     /// warning).
     ///
@@ -462,6 +511,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self.check_cross_origin().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
         self.check_actions().map_err(Error::Content)?;
+        #[cfg(feature = "accounts")]
+        self.check_accounts().map_err(Error::Content)?;
         // A registered route there would panic in the router (a catch-all) or
         // silently shadow a file (a static path), so refuse it here.
         if self.assets.is_some()
@@ -545,7 +596,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             // Signed-in only, but nobody can sign in: it could never show.
             if action.signed_in && self.identity.is_none() {
                 return Err(format!(
-                    "action {} on {path} is signed-in only, but the site has no ssh_identity",
+                    "action {} on {path} is signed-in only, but the site has no ssh_identity or ssh_keys",
                     action.label
                 ));
             }
@@ -1006,7 +1057,7 @@ mod tests {
             err(site()
                 .screen("/count", text)
                 .action("/count", sign.signed_in(), act)),
-            "action sign on /count is signed-in only, but the site has no ssh_identity"
+            "action sign on /count is signed-in only, but the site has no ssh_identity or ssh_keys"
         );
         let anyone = |(): (), _: SshKey| async { Ok::<_, String>(None) };
         assert!(

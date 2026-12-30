@@ -604,12 +604,7 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         session.channel_success(channel)?;
         self.ensure_term()?;
         if let Some(make) = &self.layout_fn {
-            self.layout = Some(make(ScreenContext {
-                state: self.state.clone(),
-                content: Arc::clone(&self.content),
-                user: self.user.clone(),
-                account: self.account.clone(),
-            }));
+            self.layout = Some(make(self.context()));
         }
         self.render(channel, session)?;
         Ok(())
@@ -681,6 +676,17 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
 }
 
 impl<S: Clone + Send + Sync + 'static> Conn<S> {
+    // What the site's screens, actions and layout get: the state, the
+    // content, and who's visiting (one place, so all three get the same).
+    fn context(&self) -> ScreenContext<S> {
+        ScreenContext {
+            state: self.state.clone(),
+            content: Arc::clone(&self.content),
+            user: self.user.clone(),
+            account: self.account.clone(),
+        }
+    }
+
     // The actions the open route screen offers this visitor, with their index
     // into `self.actions`: those on its path, minus signed-in-only ones for
     // an anonymous visitor.
@@ -737,6 +743,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
     // Send the prompt's text to its action. Done closes the prompt and
     // reloads the screen; a refusal keeps the prompt open with its message.
     async fn submit(&mut self) {
+        let ctx = self.context();
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
@@ -744,12 +751,6 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
         let Some((path, _, act)) = self.actions.get(prompt.action) else {
             self.prompt = None;
             return;
-        };
-        let ctx = ScreenContext {
-            state: self.state.clone(),
-            content: Arc::clone(&self.content),
-            user: self.user.clone(),
-            account: self.account.clone(),
         };
         match screen::act(act, path, ctx, prompt.line.text().to_owned()).await {
             Outcome::Done => {
@@ -774,12 +775,7 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
             return;
         };
         if let Some((path, screen)) = self.screens.get(idx) {
-            let ctx = ScreenContext {
-                state: self.state.clone(),
-                content: Arc::clone(&self.content),
-                user: self.user.clone(),
-                account: self.account.clone(),
-            };
+            let ctx = self.context();
             self.route_text = screen::load(screen, path, ctx).await;
             self.loaded_at = Some(std::time::Instant::now());
         }
@@ -1506,6 +1502,9 @@ mod tests {
         c.handle_key(b'o');
         c.load_route().await;
         assert_eq!(c.route_text, Text::from("7"));
+        // Actions and a site's layout are made from the same context.
+        assert_eq!(c.context().account::<u32>(), Some(7));
+        assert_eq!(c.context().user.as_deref(), Some("ada"));
         Ok(())
     }
 
