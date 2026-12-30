@@ -17,7 +17,7 @@ Who may sign up, and what an account may see or change, stay your site's.
 
 ```toml
 [dependencies]
-sherwood = { version = "0.12", features = ["accounts"] }
+sherwood = { version = "0.11.3", features = ["accounts"] }
 tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] } # or "sqlite"
 ```
 
@@ -49,18 +49,21 @@ impl sherwood::accounts::Account for User {
 
 ## Your store
 
-Implement `Store` on your pool. Each method is one query. `by_name` must ignore case, and `insert` must say `Taken` for a name already used in any case.
+Implement `Store` on a newtype around your pool: the trait is Sherwood's and the pool is sqlx's, so Rust's orphan rule keeps them from meeting on the pool itself. Each method is one query. `by_name` must ignore case, and `insert` must say `Taken` for a name already used in any case.
 
 ```rust
 use sherwood::accounts::{Inserted, Store};
 
-impl Store for Pool {
+#[derive(Clone)]
+pub struct Db(pub PgPool);
+
+impl Store for Db {
     type Account = User;
     type Error = sqlx::Error;
 
     async fn by_id(&self, id: i64) -> Result<Option<User>, sqlx::Error> {
         sqlx::query_as!(User, "SELECT id, username::text AS \"username!\", password_hash FROM users WHERE id = $1", id)
-            .fetch_optional(self).await
+            .fetch_optional(&self.0).await
     }
     async fn by_name(&self, name: &str) -> Result<Option<User>, sqlx::Error> { /* … WHERE username = $1::text::citext */ }
     async fn insert(&self, name: &str, hash: &str) -> Result<Inserted<User>, sqlx::Error> {
@@ -74,7 +77,7 @@ impl Store for Pool {
 }
 ```
 
-`sherwood::testing::accounts_contract(&pool)` checks your store against your real database. Run it in a test.
+`sherwood::testing::accounts_contract(&Db(pool))` checks your store against your real database. Run it in a test.
 
 ## Wiring it up
 
@@ -84,7 +87,7 @@ use sherwood::accounts::{Accounts, SignedIn, signed_in};
 let sessions = PostgresStore::new(pool.clone());
 sessions.migrate().await?;                         // its own table
 Site::with_state(&CONTENT, pool.clone())
-    .accounts(Accounts::new(pool.clone(), sessions).home("/todos"))
+    .accounts(Accounts::new(Db(pool.clone()), sessions).home("/todos"))
     .route("/todos", signed_in(get(todos::show)))  // signed in only
     .route("/book", get(book::show))               // anyone
     .serve()
@@ -120,7 +123,7 @@ if let [command, name] = args.as_slice() {
     let mut password = String::new();
     std::io::stdin().read_line(&mut password)?;
     let password = password.trim_end_matches(['\n', '\r']); // just the newline: spaces are the password's
-    println!("{}", sherwood::accounts::cli::run(&pool, command, name, password).await?);
+    println!("{}", sherwood::accounts::cli::run(&Db(pool), command, name, password).await?);
 }
 ```
 
@@ -168,7 +171,7 @@ CREATE TABLE ssh_keys (
 use sherwood::SshKey;
 use sherwood::accounts::{Inserted, Key, KeyStore};
 
-impl KeyStore for Pool {
+impl KeyStore for Db {
     async fn by_fingerprint(&self, fingerprint: &str) -> Result<Option<User>, sqlx::Error> { /* JOIN users */ }
     async fn link_key(&self, account: i64, key: &SshKey) -> Result<Inserted<Key>, sqlx::Error> {
         /* INSERT key.openssh(), key.fingerprint(); a unique violation is Ok(Inserted::Taken) */
@@ -179,10 +182,11 @@ impl KeyStore for Pool {
     async fn unlink_key(&self, account: i64, key: i64) -> Result<bool, sqlx::Error> { /* DELETE … WHERE id AND user_id */ }
 }
 
-site.accounts(Accounts::new(pool.clone(), sessions)).ssh_keys(pool.clone())
+let db = Db(pool.clone());
+site.accounts(Accounts::new(db.clone(), sessions)).ssh_keys(db)
 ```
 
-`sherwood::testing::keys_contract(&pool)` checks it: each account sees and removes only its own keys.
+`sherwood::testing::keys_contract(&db)` checks it: each account sees and removes only its own keys.
 
 ### Linking a key
 
