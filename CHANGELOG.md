@@ -42,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `accounts` (or with another `Account` type), or with `ssh_identity`
   too. `/keys` lists an account's keys, with Remove, and the nav's account
   line links it.
+- Linking a key by proving you hold it (#55). An account's `/keys` page
+  gives a one-time code (`POST /keys/code`: 8 characters, 10 minutes, one
+  per account). A visitor connected over SSH with an unlinked key sees
+  `[l] link this key` (`[+]` where `l` is taken) on every screen. Their
+  right code links that key to the code's account and signs the session
+  in at once. Five wrong codes end the offer for the connection. A key
+  linked elsewhere is refused. The codes are kept in memory, so this needs
+  one machine per app.
 
 ## [0.11.2] - 2026-12-30
 

@@ -72,6 +72,23 @@ type Found = Result<Option<Identified>, String>;
 pub type IdentityFn<S> =
     Arc<dyn Fn(S, SshKey) -> Pin<Box<dyn Future<Output = Found> + Send>> + Send + Sync>;
 
+// What linking a key over SSH did (`Site::ssh_keys`): linked, and who it
+// signs in; the code wrong or expired; or the key linked to an account
+// already.
+#[cfg_attr(not(feature = "accounts"), allow(dead_code))]
+pub enum Linked {
+    Signed(Identified),
+    WrongCode,
+    Taken,
+}
+
+// Links a verified key to the account a code from the keys page names.
+pub type LinkFn<S> = Arc<
+    dyn Fn(S, String, SshKey) -> Pin<Box<dyn Future<Output = Result<Linked, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 // `Site::ssh_identity`'s: a lookup to a name.
 pub fn boxed<S, F, Fut, E>(identify: F) -> IdentityFn<S>
 where

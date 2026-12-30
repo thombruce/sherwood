@@ -925,10 +925,74 @@ async fn the_nav_links_keys_only_with_a_keys_page() -> Result<(), BoxError> {
         "{page}"
     );
 
-    let body = super::keys::body(&[super::Key::new(3, "SHA256:abc").added("30 Dec")]);
+    let body = super::keys::body(&[super::Key::new(3, "SHA256:abc").added("30 Dec")], None);
     assert!(
         body.into_string()
             .contains("SHA256:abc</code>, added 30 Dec")
     );
+    Ok(())
+}
+
+// The keys page gives a code; entered over SSH with a key, it links that
+// key to the page's account and signs it in, once; a key linked elsewhere
+// is refused.
+#[tokio::test]
+async fn a_code_from_the_keys_page_links_a_key_over_ssh() -> Result<(), BoxError> {
+    use crate::identity::Linked;
+    let users = Users::default();
+    users.insert("ada", &HASH).await?;
+    users.insert("bob", &HASH).await?;
+    let site = Site::new(&FIXTURES)
+        .accounts(Accounts::new(users.clone(), Sessions::default()))
+        .ssh_keys(users.clone());
+    let link = site.link.clone().ok_or("no link")?;
+    let app = site.router(&site.load()?);
+    let res = app.clone().oneshot(post("/keys/code", "")?).await?;
+    assert_eq!(location(&res), Some("/login"), "signed out");
+
+    let code_for = |name: &'static str| {
+        let app = app.clone();
+        async move {
+            let cookie = sign_in(&app, name, PASSWORD).await?;
+            let req = with(&cookie, post_builder("/keys/code")).body(axum::body::Body::empty())?;
+            let page = body_string(app.oneshot(req).await?).await?;
+            let code = page
+                .split("<strong><code>")
+                .nth(1)
+                .and_then(|rest| rest.split("</code>").next())
+                .ok_or_else(|| format!("no code on the page: {page}"))?;
+            assert!(page.contains("keep it to yourself"), "{page}");
+            Ok::<_, BoxError>(code.to_owned())
+        }
+    };
+    let code = code_for("ada").await?;
+    let key = crate::SshKey::from_public(&public_key()?)?;
+    let linked = link((), code.clone(), key.clone()).await?;
+    let Linked::Signed(found) = linked else {
+        return Err("the code didn't link".into());
+    };
+    assert_eq!(found.name, "ada");
+    let account = found
+        .account
+        .as_ref()
+        .and_then(|a| a.downcast_ref::<User>());
+    assert_eq!(
+        account.map(|user| user.id),
+        Some(1),
+        "as the site's own model"
+    );
+    assert_eq!(
+        super::KeyStore::by_fingerprint(&users, key.fingerprint())
+            .await?
+            .map(|u| u.id),
+        Some(1)
+    );
+    assert!(
+        matches!(link((), code, key.clone()).await?, Linked::WrongCode),
+        "used up"
+    );
+    // bob's code, with ada's key: taken.
+    let code = code_for("bob").await?;
+    assert!(matches!(link((), code, key).await?, Linked::Taken));
     Ok(())
 }

@@ -184,7 +184,13 @@ site.accounts(Accounts::new(pool.clone(), sessions)).ssh_keys(pool.clone())
 
 `sherwood::testing::keys_contract(&pool)` checks it: each account sees and removes only its own keys.
 
-Screens and actions get the account as `ctx.account::<User>()`, your own model (the type itself, not `Arc<User>`), and its name as `ctx.user`. `Action::signed_in()` offers an action only to them. `/keys` lists an account's keys, with Remove, and the nav's account line links it. An open SSH session keeps its account until it disconnects, even if its key is removed meanwhile.
+### Linking a key
+
+A key is linked by proving you hold it, never by pasting it: public keys are public (`github.com/NAME.keys`), so a pasted one proves nothing. Signed in on the web, an account's `/keys` page gives a one-time code (8 characters, for 10 minutes; a new one replaces it). Someone connected over SSH with a key that isn't linked sees `[l] link this key` on every screen (`[+]` where `l` is taken). They type the code, and that key is linked to the code's account. The session is then signed in as that account straight away. Five wrong codes end the offer for that connection.
+
+The codes are kept in memory, so the web request and the SSH connection have to reach the same process. That means one machine per app for now.
+
+Screens and actions get the account as `ctx.account::<User>()`, your own model (the type itself, not `Arc<User>`), and its name as `ctx.user`. `Action::signed_in()` offers an action only to them. `/keys` lists an account's keys, with Remove, and gives the code. The nav's account line links it. An open SSH session keeps its account until it disconnects, even if its key is removed meanwhile.
 
 ## Testing
 

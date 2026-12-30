@@ -18,6 +18,7 @@
 
 mod backend;
 pub mod cli;
+mod codes;
 mod keys;
 mod rules;
 mod sessions;

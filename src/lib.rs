@@ -175,6 +175,8 @@ pub struct Site<S = ()> {
     actions: Vec<(&'static str, Action, screen::ActionFn<S>)>,
     // Who holds an SSH key, from `ssh_identity`.
     identity: Option<identity::IdentityFn<S>>,
+    // Linking a key over SSH by a code from the web, from `ssh_keys`.
+    link: Option<identity::LinkFn<S>>,
     // The per-request part of every page's nav, from `frame`.
     frame: Option<frame::FrameFn<S>>,
     // A site's own SSH layout, from `ssh_layout`.
@@ -246,6 +248,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             screens: Vec::new(),
             actions: Vec::new(),
             identity: None,
+            link: None,
             frame: None,
             ssh_layout: None,
             layers: Vec::new(),
@@ -684,6 +687,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         // disconnects on redeploy become a problem.
         let screens = Arc::new(self.screens.clone());
         let identity = self.identity.clone();
+        let link = self.link.clone();
         let actions = Arc::new(self.actions.clone());
         let state = self.state.clone();
         let layout = self.ssh_layout.clone();
@@ -694,6 +698,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 screens,
                 actions,
                 identity,
+                link,
                 layout,
             };
             if let Err(err) = ssh::serve(ssh_addr, host_key, content, extras).await {

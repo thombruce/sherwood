@@ -490,7 +490,8 @@ the engine.
      `ScreenContext` is `#[non_exhaustive]`, so `account::<A>()` joins
      `user` (kept, the name). Whether the release is 0.12 or 0.11.3 is
      decided at release;
-  3. #55.
+  3. #55: linking by a code from the keys page, entered over SSH with the
+     key. In memory for now (one machine per app).
 
   Then the guestbook moves onto it (its bugs go by deletion), then Waymark.
 

@@ -36,7 +36,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 use crate::content::{Content, Doc, Listing, NavLink, Target};
-use crate::identity::{self, IdentityFn};
+use crate::identity::{self, IdentityFn, LinkFn, Linked};
 use crate::input::{Decoder, Key, LineInput};
 use crate::layouts;
 use crate::markdown;
@@ -54,6 +54,7 @@ pub struct Extras<S> {
     pub screens: Screens<S>,
     pub actions: Actions<S>,
     pub identity: Option<IdentityFn<S>>,
+    pub link: Option<LinkFn<S>>,
     pub layout: Option<LayoutFn<S>>,
 }
 
@@ -271,6 +272,9 @@ impl<S: Clone + Send + Sync + 'static> Server for AppServer<S> {
             screens: Arc::clone(&self.extras.screens),
             actions: Arc::clone(&self.extras.actions),
             identity: self.extras.identity.clone(),
+            link: self.extras.link.clone(),
+            unlinked: None,
+            link_tries: 0,
             layout_fn: self.extras.layout.clone(),
             layout: None,
             user: None,
@@ -305,6 +309,12 @@ struct Conn<S> {
     identity: Option<IdentityFn<S>>,
     user: Option<String>,
     account: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    // Linking a key over SSH (`Site::ssh_keys`): the site's link, the first
+    // key the visitor proved they hold that isn't linked (what they'd
+    // link), and wrong codes tried (`MAX_LINK_TRIES` ends the offer).
+    link: Option<LinkFn<S>>,
+    unlinked: Option<crate::SshKey>,
+    link_tries: u8,
     // The site's own layout, if it has one (made when the shell opens), in
     // place of the default `App` and `ui`.
     layout_fn: Option<LayoutFn<S>>,
@@ -333,10 +343,11 @@ enum Screen {
     Route(usize),
 }
 
-// An open action prompt: which action (into `Conn::actions`), what's typed,
-// the site's last refusal, and whether Enter was pressed.
+// An open prompt: which action (into `Conn::actions`), or None for linking
+// the visitor's key; what's typed, the last refusal, and whether Enter was
+// pressed.
 struct Prompt {
-    action: usize,
+    action: Option<usize>,
     line: LineInput,
     problem: Option<String>,
     submitted: bool,
@@ -529,14 +540,17 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
         let Some(lookup) = &self.identity else {
             return Ok(Auth::Accept);
         };
-        match identity::identify(lookup, self.state.clone(), key).await {
-            Some(found) => {
-                self.user = Some(found.name);
-                self.account = found.account;
-                Ok(Auth::Accept)
-            }
-            None => Ok(keys_then_anonymous()),
+        if let Some(found) = identity::identify(lookup, self.state.clone(), key).await {
+            self.user = Some(found.name);
+            self.account = found.account;
+            return Ok(Auth::Accept);
         }
+        // Verified, so theirs: the one they'd link (their client's first, as
+        // it tries its keys in order).
+        if self.unlinked.is_none() {
+            self.unlinked = crate::SshKey::from_public(key).ok();
+        }
+        Ok(keys_then_anonymous())
     }
 
     async fn auth_keyboard_interactive<'a>(
@@ -655,7 +669,9 @@ impl<S: Clone + Send + Sync + 'static> Handler for Conn<S> {
             dirty |= match key {
                 Key::Esc => self.handle_key(0x1b),
                 Key::Char(c) => {
-                    self.open_action(c) || u8::try_from(c).is_ok_and(|b| self.handle_key(b))
+                    self.open_action(c)
+                        || self.open_link(c)
+                        || u8::try_from(c).is_ok_and(|b| self.handle_key(b))
                 }
                 _ => false,
             };
@@ -711,12 +727,104 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
             return false;
         };
         self.prompt = Some(Prompt {
-            action,
+            action: Some(action),
             line: LineInput::new(MAX_INPUT_CHARS),
             problem: None,
             submitted: false,
         });
         true
+    }
+
+    // The key that offers linking the visitor's key: to an anonymous visitor
+    // who proved they hold one that isn't linked, with `Site::ssh_keys`,
+    // until too many wrong codes. `l`, unless this screen uses it (a root
+    // nav key, a route's action), then `+`.
+    fn link_key(&self) -> Option<char> {
+        let offered = self.link.is_some()
+            && self.user.is_none()
+            && self.unlinked.is_some()
+            && self.link_tries < MAX_LINK_TRIES;
+        if !offered {
+            return None;
+        }
+        let taken = match self.app.screen {
+            Screen::Doc(idx) => {
+                let root = self
+                    .content
+                    .docs
+                    .get(idx)
+                    .is_some_and(|d| d.parent.is_none());
+                root && nav_keys(&self.content.nav, &self.screen_paths()).contains(&Some('l'))
+            }
+            Screen::Route(_) => self.route_actions().iter().any(|(_, a)| a.key == 'l'),
+            Screen::Listing(_) => false,
+        };
+        Some(if taken { '+' } else { 'l' })
+    }
+
+    // Open the link prompt on its key, if it's offered.
+    fn open_link(&mut self, key: char) -> bool {
+        if self.link_key() != Some(key) {
+            return false;
+        }
+        self.prompt = Some(Prompt {
+            action: None,
+            line: LineInput::new(MAX_INPUT_CHARS),
+            problem: None,
+            submitted: false,
+        });
+        true
+    }
+
+    // Send the typed code to link the visitor's key. Linked, the session is
+    // signed in as its account at once; a wrong code is counted, and too
+    // many end the offer (a fresh connection gets another go: 40 bits of
+    // code, expiring in minutes, bounds guessing).
+    async fn submit_link(&mut self) {
+        let (Some(link), Some(key)) = (self.link.clone(), self.unlinked.clone()) else {
+            self.prompt = None;
+            return;
+        };
+        let code = self
+            .prompt
+            .as_ref()
+            .map(|p| p.line.text().to_owned())
+            .unwrap_or_default();
+        let problem = if self.link_tries >= MAX_LINK_TRIES {
+            Some(TOO_MANY_TRIES)
+        } else {
+            let linking = link(self.state.clone(), code, key);
+            match tokio::time::timeout(LINK_TIMEOUT, linking).await {
+                Ok(Ok(Linked::Signed(found))) => {
+                    self.user = Some(found.name);
+                    self.account = found.account;
+                    self.unlinked = None;
+                    self.prompt = None;
+                    self.app.needs_load = true;
+                    return;
+                }
+                Ok(Ok(Linked::WrongCode)) => {
+                    self.link_tries = self.link_tries.saturating_add(1);
+                    Some(if self.link_tries >= MAX_LINK_TRIES {
+                        TOO_MANY_TRIES
+                    } else {
+                        "That code isn't right, or it's expired: get a new one on the web's SSH keys page."
+                    })
+                }
+                Ok(Ok(Linked::Taken)) => Some("That key is linked to an account already."),
+                Ok(Err(err)) => {
+                    tracing::error!("ssh link: {err}");
+                    Some("Couldn't link it right now: try again.")
+                }
+                Err(_) => {
+                    tracing::error!("ssh link: timed out");
+                    Some("Couldn't link it right now: try again.")
+                }
+            }
+        };
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.problem = problem.map(str::to_owned);
+        }
     }
 
     // A key while typing into a prompt: edit, cancel (Esc) or submit (Enter).
@@ -748,7 +856,11 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
             return;
         };
         prompt.submitted = false;
-        let Some((path, _, act)) = self.actions.get(prompt.action) else {
+        let Some(action) = prompt.action else {
+            self.submit_link().await;
+            return;
+        };
+        let Some((path, _, act)) = self.actions.get(action) else {
             self.prompt = None;
             return;
         };
@@ -835,13 +947,14 @@ impl<S: Clone + Send + Sync + 'static> Conn<S> {
                 .map(|(_, action)| (action.key, action.label))
                 .collect(),
             prompt: self.prompt.as_ref().map(|prompt| PromptView {
-                label: self
-                    .actions
-                    .get(prompt.action)
-                    .map_or("", |(_, a, _)| a.prompt),
+                label: prompt.action.map_or(LINK_PROMPT, |action| {
+                    self.actions.get(action).map_or("", |(_, a, _)| a.prompt)
+                }),
                 text: prompt.line.text().to_owned(),
                 problem: prompt.problem.clone(),
+                anywhere: prompt.action.is_none(),
             }),
+            link_key: self.link_key(),
         };
         let screens = self.screen_paths();
         let Some(term) = self.term.as_mut() else {
@@ -988,6 +1101,13 @@ fn keys_then_anonymous() -> Auth {
     }
 }
 
+// Linking a key: the prompt's label, wrong codes allowed per connection,
+// and how long the link may take.
+const LINK_PROMPT: &str = "Code from the web's SSH keys page";
+const MAX_LINK_TRIES: u8 = 5;
+const TOO_MANY_TRIES: &str = "Too many wrong codes: reconnect to try again.";
+const LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 // Max reading-column width; the column is centered when the terminal is wider.
 const CONTENT_WIDTH: u16 = 80;
 
@@ -1002,12 +1122,16 @@ struct RouteView {
     text: Text<'static>,
     actions: Vec<(char, &'static str)>,
     prompt: Option<PromptView>,
+    // The key that offers linking the visitor's key, if it's offered.
+    link_key: Option<char>,
 }
 
+// `anywhere`: shown on any screen (linking a key), not just a route's.
 struct PromptView {
     label: &'static str,
     text: String,
     problem: Option<String>,
+    anywhere: bool,
 }
 
 fn ui(
@@ -1042,6 +1166,14 @@ fn ui(
             .unwrap_or_default(),
     };
 
+    // Linking a key: its prompt's keys on any screen, else the offer.
+    let foot_text = match (&route.prompt, route.link_key) {
+        (Some(p), _) if p.anywhere && !matches!(app.screen, Screen::Route(_)) => {
+            "[enter] send  [esc] cancel".to_owned()
+        }
+        (None, Some(key)) => format!("[{key}] link this key  {foot_text}"),
+        _ => foot_text,
+    };
     // A visitor recognised by their SSH key sees who they're signed in as.
     let foot_text = match user {
         Some(name) => format!("{name}  ·  {foot_text}"),
@@ -1063,7 +1195,7 @@ fn ui(
     let prompt = route
         .prompt
         .as_ref()
-        .filter(|_| matches!(app.screen, Screen::Route(_)));
+        .filter(|p| p.anywhere || matches!(app.screen, Screen::Route(_)));
     // The refusal wraps (up to MAX_PROBLEM_LINES) at the reading column.
     let column_w = frame.area().width.min(CONTENT_WIDTH);
     let problem = prompt.and_then(|p| p.problem.as_deref()).map(problem_text);
@@ -1451,6 +1583,9 @@ mod tests {
             decoder: crate::input::Decoder::default(),
             prompt: None,
             identity: None,
+            link: None,
+            unlinked: None,
+            link_tries: 0,
             layout_fn: None,
             layout: None,
             user: None,
@@ -1600,6 +1735,7 @@ mod tests {
             screens: Arc::new(Vec::new()),
             actions: Arc::new(Vec::new()),
             identity: Some(knows_only(linked)?),
+            link: None,
             layout: None,
         };
         serve_with(content(), extras).await
@@ -1677,6 +1813,7 @@ mod tests {
             screens: Arc::new(Vec::new()),
             actions: Arc::new(Vec::new()),
             identity: None,
+            link: None,
             layout: None,
         }
     }
@@ -1837,6 +1974,7 @@ mod tests {
             screens: Arc::new(Vec::new()),
             actions: Arc::new(Vec::new()),
             identity: None,
+            link: None,
             layout: Some(Arc::new(|ctx: screen::ScreenContext<Done>| {
                 let echo: Box<dyn super::SshLayout> = Box::new(Echo {
                     line: crate::input::LineInput::new(100),
@@ -1918,6 +2056,7 @@ mod tests {
             )]),
             actions: Arc::new(Vec::new()),
             identity: None,
+            link: None,
             layout: Some(Arc::new(|_: screen::ScreenContext<Loads>| {
                 let idle: Box<dyn super::SshLayout> = Box::new(Idle);
                 idle
@@ -1984,6 +2123,7 @@ mod tests {
                 ),
             )]),
             identity: Some(knows_only::<Log>(ada.public_key())?),
+            link: None,
             layout: None,
         };
         let addr = serve_with(site_content, extras).await?;
@@ -2115,6 +2255,7 @@ mod tests {
             problem: Some(
                 "That message is far too long to fit on one line of this narrow screen.".into(),
             ),
+            anywhere: false,
         };
         // 20 columns: the line stays within them and keeps its cursor, though
         // each character takes two.
@@ -2176,6 +2317,7 @@ mod tests {
             label: "Message",
             text: "hi".to_owned(),
             problem: None,
+            anywhere: false,
         });
         assert_eq!(super::route_footer(&view), "[enter] send  [esc] cancel");
     }
@@ -2215,6 +2357,133 @@ mod tests {
 
         assert!(c.handle_key(b'h'));
         assert!(matches!(c.app.screen, Screen::Doc(0)), "h goes home");
+    }
+
+    // A link that knows one code ("good"), and one key linked elsewhere
+    // ("taken"); any other code is wrong.
+    fn test_link() -> super::LinkFn<()> {
+        Arc::new(|(), code: String, _| {
+            Box::pin(async move {
+                Ok(match code.as_str() {
+                    "good" => super::Linked::Signed(crate::identity::Identified {
+                        name: "ada".to_owned(),
+                        account: Some(Arc::new(7_u32)),
+                    }),
+                    "taken" => super::Linked::Taken,
+                    _ => super::Linked::WrongCode,
+                })
+            })
+        })
+    }
+
+    // Typed into the open prompt, then Enter.
+    async fn enter(c: &mut Conn<()>, text: &str) {
+        use crate::input::Key;
+        while c.prompt.as_ref().is_some_and(|p| !p.line.text().is_empty()) {
+            c.handle_prompt_key(Key::Backspace);
+        }
+        for ch in text.chars() {
+            c.handle_prompt_key(Key::Char(ch));
+        }
+        c.handle_prompt_key(Key::Enter);
+        c.submit().await;
+    }
+
+    // An anonymous visitor who proved they hold an unlinked key is offered
+    // linking it, on any screen; a right code signs the session in at once,
+    // as the code's account.
+    #[tokio::test]
+    async fn an_unlinked_key_can_be_linked_and_signs_in() -> TestResult {
+        use russh::server::{Auth, Handler};
+        let mut c = conn(book_screens(false));
+        c.identity = Some(crate::identity::boxed(|(), _: crate::SshKey| async {
+            Ok::<_, String>(None)
+        }));
+        c.link = Some(test_link());
+        assert_eq!(c.link_key(), None, "no key proved yet");
+        let rejected = c.auth_publickey("x", &public_key()?).await;
+        assert!(
+            matches!(rejected, Ok(Auth::Reject { .. })),
+            "still passed over"
+        );
+        let theirs = c.unlinked.clone().ok_or("the verified key isn't kept")?;
+        // A second key doesn't replace the first.
+        c.auth_publickey("x", &public_key()?).await?;
+        assert_eq!(c.unlinked.as_ref(), Some(&theirs));
+
+        // Offered on the home screen, which isn't a route.
+        assert_eq!(c.link_key(), Some('l'));
+        assert!(c.open_link('l'));
+        enter(&mut c, "wrong").await;
+        let problem = c.prompt.as_ref().and_then(|p| p.problem.clone());
+        assert!(problem.is_some_and(|p| p.contains("isn't right")));
+        enter(&mut c, "taken").await;
+        let problem = c.prompt.as_ref().and_then(|p| p.problem.clone());
+        assert!(problem.is_some_and(|p| p.contains("linked to an account already")));
+        enter(&mut c, "good").await;
+        assert!(c.prompt.is_none(), "linked closes the prompt");
+        assert_eq!(c.user.as_deref(), Some("ada"));
+        assert_eq!(c.context().account::<u32>(), Some(7));
+        assert_eq!(c.link_key(), None, "signed in: no longer offered");
+        Ok(())
+    }
+
+    // Wrong codes end the offer; and where `l` is taken, it's `+`.
+    #[tokio::test]
+    async fn too_many_wrong_codes_end_the_offer_and_l_gives_way() -> TestResult {
+        let mut c = conn(book_screens(false));
+        c.link = Some(test_link());
+        c.unlinked = Some(crate::SshKey::from_public(&public_key()?)?);
+        c.actions = Arc::new(vec![(
+            "/book",
+            screen::Action::new('l', "like", "Entry"),
+            screen::boxed_action(|_, _| async { Ok::<_, String>(screen::Outcome::Done) }),
+        )]);
+        c.handle_key(b'o');
+        assert_eq!(c.link_key(), Some('+'), "the route's own action keeps l");
+        assert!(c.open_link('+'));
+        for _ in 0..super::MAX_LINK_TRIES {
+            enter(&mut c, "wrong").await;
+        }
+        let problem = c.prompt.as_ref().and_then(|p| p.problem.clone());
+        assert_eq!(problem.as_deref(), Some(super::TOO_MANY_TRIES));
+        enter(&mut c, "good").await;
+        assert_eq!(c.user, None, "not even the right code, now");
+        assert_eq!(c.link_key(), None);
+        Ok(())
+    }
+
+    // The offer is in the footer; its prompt shows on a content screen.
+    #[test]
+    fn the_link_offer_and_prompt_draw_on_any_screen() {
+        let mut c = conn(book_screens(false));
+        let draw = |c: &mut Conn<()>, route: &super::RouteView| {
+            let mut term = Terminal::new(TestBackend::new(80, 8)).unwrap_or_else(|e| match e {});
+            let (content, screens) = (c.content.as_ref(), c.screen_paths());
+            term.draw(|f| ui(f, &mut c.app, content, &screens, route, None))
+                .unwrap_or_else(|e| match e {});
+            term.backend().to_string()
+        };
+        let offer = super::RouteView {
+            link_key: Some('l'),
+            ..super::RouteView::default()
+        };
+        let screen = draw(&mut c, &offer);
+        assert!(screen.contains("[l]\u{a0}link this key"), "{screen}");
+        let prompt = super::RouteView {
+            prompt: Some(super::PromptView {
+                label: super::LINK_PROMPT,
+                text: "ABCD".to_owned(),
+                problem: None,
+                anywhere: true,
+            }),
+            ..super::RouteView::default()
+        };
+        let screen = draw(&mut c, &prompt);
+        assert!(
+            screen.contains("ABCD") && screen.contains("[enter]"),
+            "{screen}"
+        );
     }
 
     #[tokio::test]
