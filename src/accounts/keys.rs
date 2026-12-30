@@ -11,7 +11,10 @@ use axum::routing::{get, post};
 use maud::{Markup, html};
 
 use super::{Account, Inserted, SignedIn, Store, signed_in};
-use crate::identity::Identified;
+use std::time::Instant;
+
+use super::codes::{self, Codes};
+use crate::identity::{Identified, LinkFn, Linked};
 use crate::{Site, SiteContent, SshKey, page};
 
 /// One of an account's linked keys, as the keys page lists it:
@@ -80,9 +83,9 @@ pub trait KeyStore: Store {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
-// The store, for the keys page's handlers.
+// The store and the live codes, for the keys page's handlers.
 #[derive(Clone)]
-struct Keys<St>(St);
+struct Keys<St>(St, Codes);
 
 // Set when the site has a keys page, so the nav's account line links it.
 #[derive(Clone, Copy)]
@@ -121,10 +124,16 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                 }))
             })
         }));
+        let codes = Codes::default();
+        self.link = Some(link_by_code(store.clone(), codes.clone()));
         self.layers
             .push(Box::new(|router| router.layer(Extension(KeysPage))));
-        let keys = Extension(Keys(store));
+        let keys = Extension(Keys(store, codes));
         self.route("/keys", signed_in(get(show::<St>)).layer(keys.clone()))
+            .route(
+                "/keys/code",
+                signed_in(post(code::<St>)).layer(keys.clone()),
+            )
             .route(
                 "/keys/{id}/delete",
                 signed_in(post(unlink::<St>)).layer(keys),
@@ -132,14 +141,55 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     }
 }
 
+// Over SSH: a code from the keys page links the key the visitor proved
+// they hold to the code's account, and signs them in as it.
+fn link_by_code<S, St: KeyStore>(store: St, codes: Codes) -> LinkFn<S> {
+    Arc::new(move |_, code, key| {
+        let (store, codes) = (store.clone(), codes.clone());
+        Box::pin(async move {
+            let Some(account) = codes.take(&code, Instant::now()) else {
+                return Ok(Linked::WrongCode);
+            };
+            let linked = store
+                .link_key(account, &key)
+                .await
+                .map_err(|e| e.to_string())?;
+            if matches!(linked, Inserted::Taken) {
+                return Ok(Linked::Taken);
+            }
+            let found = store.by_id(account).await.map_err(|e| e.to_string())?;
+            let account = found.ok_or("the code's account has gone")?;
+            Ok(Linked::Signed(Identified {
+                name: account.name().to_owned(),
+                account: Some(Arc::new(account)),
+            }))
+        })
+    })
+}
+
+// POST /keys/code: a code to link a key over SSH, shown on the page.
+async fn code<St: KeyStore>(
+    SignedIn(account): SignedIn<St::Account>,
+    Extension(Keys(store, codes)): Extension<Keys<St>>,
+    content: SiteContent,
+) -> Response {
+    let Some(code) = codes.issue(account.id(), Instant::now()) else {
+        return super::web::failed(&content, &"the codes' lock is poisoned");
+    };
+    match store.keys(account.id()).await {
+        Ok(keys) => Html(page("SSH keys", &body(&keys, Some(&code)), &content)).into_response(),
+        Err(err) => super::web::failed(&content, &err),
+    }
+}
+
 // GET /keys
 async fn show<St: KeyStore>(
     SignedIn(account): SignedIn<St::Account>,
-    Extension(Keys(store)): Extension<Keys<St>>,
+    Extension(Keys(store, _)): Extension<Keys<St>>,
     content: SiteContent,
 ) -> Response {
     match store.keys(account.id()).await {
-        Ok(keys) => Html(page("SSH keys", &body(&keys), &content)).into_response(),
+        Ok(keys) => Html(page("SSH keys", &body(&keys, None), &content)).into_response(),
         Err(err) => super::web::failed(&content, &err),
     }
 }
@@ -148,7 +198,7 @@ async fn show<St: KeyStore>(
 // account's or a gone one alike, so ids say nothing).
 async fn unlink<St: KeyStore>(
     SignedIn(account): SignedIn<St::Account>,
-    Extension(Keys(store)): Extension<Keys<St>>,
+    Extension(Keys(store, _)): Extension<Keys<St>>,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
@@ -170,7 +220,10 @@ async fn unlink<St: KeyStore>(
     }
 }
 
-pub(super) fn body(keys: &[Key]) -> Markup {
+// The keys page: the account's keys, then linking another (with `code`
+// once one's asked for).
+pub(super) fn body(keys: &[Key], code: Option<&str>) -> Markup {
+    let minutes = codes::LIFETIME.as_secs() / 60;
     html! {
         h1 { "SSH keys" }
         p { "A key linked here signs you in when you connect over SSH with it." }
@@ -189,6 +242,20 @@ pub(super) fn body(keys: &[Key]) -> Markup {
                     }
                 }
             }
+        }
+        h2 { "Link a key" }
+        @if let Some(code) = code {
+            p {
+                "Connect over SSH with the key you want to link, press " kbd { "l" }
+                " (or " kbd { "+" } "), and enter this code within " (minutes) " minutes:"
+            }
+            p role="status" { strong { code { (code) } } }
+            p { "Anyone with this code can link their key to your account, so keep it to yourself." }
+        } @else {
+            p { "Get a code here, then enter it over SSH, connected with the key you want to link." }
+        }
+        form method="post" action="/keys/code" {
+            button { @if code.is_some() { "Get a new code" } @else { "Get a code" } }
         }
     }
 }
