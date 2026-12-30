@@ -12,7 +12,7 @@
 //!
 //! ```ignore
 //! Site::with_state(&CONTENT, pool.clone())
-//!     .accounts(Accounts::new(pool.clone(), session_store).home("/todos"))
+//!     .accounts(Accounts::new(Db(pool.clone()), session_store).home("/todos"))
 //!     .route("/todos", signed_in(get(todos::show)))
 //! ```
 
@@ -65,7 +65,8 @@ pub enum Inserted<A> {
     Taken,
 }
 
-/// A site's account storage, in its own SQL: an `impl` on its pool.
+/// A site's account storage, in its own SQL: an `impl` on a newtype around
+/// its pool (`struct Db(PgPool)`), as the orphan rule bars one on the pool.
 ///
 /// Names are unique ignoring case (a `citext` or `COLLATE NOCASE` column):
 /// `by_name` finds "Ada" for "ada", and `insert` says [`Inserted::Taken`] for
