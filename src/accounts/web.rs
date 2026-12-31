@@ -237,22 +237,22 @@ pub async fn logout<St: Store>(content: SiteContent, auth: AuthSession<St>) -> R
 // name or a wrong password.
 fn login_page(username: &str, next: &str, problem: Option<&str>) -> Markup {
     let invalid = problem.map(|_| "true");
-    let described = problem.map(|_| "login-error");
+    let described = problem.map(|_| crate::form::error_id("login"));
     html! {
         h1 { "Log in" }
         form method="post" action="/login" {
             @if let Some(problem) = problem {
-                div id="login-error" role="alert" { (problem) }
+                (crate::form::error("login", problem))
             }
             input type="hidden" name="next" value=(next);
             label for="username" { "Name" }
             input id="username" name="username" value=(username) required
                 autocomplete="username" autofocus[problem.is_none()]
-                aria-invalid=[invalid] aria-describedby=[described];
+                aria-invalid=[invalid] aria-describedby=[described.as_deref()];
             label for="password" { "Password" }
             input id="password" name="password" type="password" required
                 autocomplete="current-password" autofocus[problem.is_some()]
-                aria-invalid=[invalid] aria-describedby=[described];
+                aria-invalid=[invalid] aria-describedby=[described.as_deref()];
             button { "Log in" }
         }
     }
