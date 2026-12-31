@@ -7,7 +7,7 @@ order: 1
 
 ```toml
 [dependencies]
-sherwood = "0.11"
+sherwood = "0.12"
 include_dir = "0.7"
 tokio = { version = "1", features = ["full"] }
 ```
