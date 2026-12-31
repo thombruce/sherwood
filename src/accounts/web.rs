@@ -134,8 +134,7 @@ pub async fn outage(content: SiteContent, hx: Htmx, req: Request, next: Next) ->
 }
 
 fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
-    let body = html! { h1 { "Unavailable" } p role="alert" { (text) } p { a href="/" { "Home" } } };
-    (status, Html(page("Unavailable", &body, content))).into_response()
+    crate::message(content, status, "Unavailable", text, ("/", "Home"))
 }
 
 pub(super) fn failed(content: &SiteContent, err: &dyn std::fmt::Display) -> Response {

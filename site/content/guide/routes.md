@@ -67,6 +67,17 @@ fn fields(title: &str, problem: Option<Refusal>) -> Markup {
 
 They're markup pieces rather than whole fields, so they suit any input: a select, a date, a number. A field that should take the cursor when nothing's refused adds that itself, `autofocus[marks.focus || problem.is_none()]`; a field whose id is built at runtime (`subtask-17`) takes `Marks::when(refused, &id)`, with `form::error(&id, message)` for its message. Drizzle styles a field with `aria-invalid` (a red border, when it isn't focused).
 
+## Message pages
+
+For a page that says one thing ("That event is gone.", "This can't be reached right now."), `sherwood::message` renders a heading (also the title), the text as an alert, and a link back, with a status:
+
+```rust
+use axum::http::StatusCode;
+use sherwood::message;
+
+message(&content, StatusCode::NOT_FOUND, "Events", "That event is gone.", ("/events", "Back to events"))
+```
+
 ## Per-visitor nav
 
 Content pages are rendered once, at startup, but a nav can still say who's visiting. `Site::frame` registers an async function that returns extra nav markup for each request (or `None`), shown after the content's links on every page: content pages, your handlers' `page()`, and the 404:

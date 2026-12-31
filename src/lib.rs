@@ -67,7 +67,7 @@ pub use identity::SshKey;
 pub use layouts::{DocLayout, IndexLayout};
 pub use routes::SiteContent;
 pub use screen::{Action, Outcome, ScreenContext};
-pub use view::page;
+pub use view::{message, page};
 
 /// Building blocks for a site's own SSH layout (`Site::ssh_layout`).
 pub mod tui {

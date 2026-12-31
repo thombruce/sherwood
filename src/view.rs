@@ -1,5 +1,7 @@
 // HTML pages: the shared shell, content pages (their bodies come from
 // layouts/), and the 404.
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::assets;
@@ -33,6 +35,38 @@ const FRAME_MARKER: &str = "<!--sherwood:frame-->";
 pub fn page(title: &str, body: &Markup, content: &SiteContent) -> String {
     let frame = content.frame().map_or(Frame::None, Frame::Markup);
     render(title, body, content, frame)
+}
+
+/// A page that says one thing, for "that's gone" or "can't be reached".
+///
+/// In order: `heading` (also the title), then `text` as an alert, then a
+/// link back, `(href, label)`, with `status`. The `href` is the site's own
+/// (trusted: not checked for `javascript:`).
+///
+/// ```
+/// use axum::http::StatusCode;
+/// use axum::response::Response;
+/// use sherwood::{SiteContent, message};
+///
+/// async fn gone(content: SiteContent) -> Response {
+///     message(&content, StatusCode::NOT_FOUND, "Events", "That event is gone.", ("/events", "Back to events"))
+/// }
+/// ```
+#[must_use]
+pub fn message(
+    content: &SiteContent,
+    status: StatusCode,
+    heading: &str,
+    text: &str,
+    back: (&str, &str),
+) -> Response {
+    let (href, label) = back;
+    let body = html! {
+        h1 { (heading) }
+        p role="alert" { (text) }
+        p { a href=(href) { (label) } }
+    };
+    (status, Html(page(heading, &body, content))).into_response()
 }
 
 // The document itself, for `page` and the engine's own pages.
