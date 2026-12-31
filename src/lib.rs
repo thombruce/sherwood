@@ -163,7 +163,7 @@ pub struct Site<S = ()> {
     // actions and SSH lookup.
     state: S,
     routes: Vec<(&'static str, MethodRouter<S>)>,
-    nav: Vec<(&'static str, &'static str, i32)>,
+    nav: Vec<(&'static str, &'static str, Option<i32>)>,
     // Per-route limits from `rate_limit`; None for a quota of 0 (refused at
     // load).
     route_limits: Vec<(&'static str, Option<rate_limit::Limiter>)>,
@@ -278,13 +278,21 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    /// Add a registered route to the nav under `label`, sorted by `order`
-    /// among content's `nav`/`order` entries. Over SSH it gets a key only if
-    /// the route has a `screen`; `path` must be registered with `route`, or
-    /// `load` fails.
+    /// Add a registered route to the nav under `label`, in the order the
+    /// site calls `nav`, after content's `nav`/`order` entries. Over SSH it
+    /// gets a key only if the route has a `screen`; `path` must be
+    /// registered with `route`, or `load` fails.
     #[must_use]
-    pub fn nav(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
-        self.nav.push((path, label, order));
+    pub fn nav(mut self, path: &'static str, label: &'static str) -> Self {
+        self.nav.push((path, label, None));
+        self
+    }
+
+    /// As [`nav`](Self::nav), placed by `order` among content's entries (and
+    /// the site's): for an entry before or between content's.
+    #[must_use]
+    pub fn nav_at(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
+        self.nav.push((path, label, Some(order)));
         self
     }
 

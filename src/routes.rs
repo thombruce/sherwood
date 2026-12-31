@@ -107,7 +107,7 @@ const ASSETS: &str = "/assets/{*path}";
 // this and `app`, so content can never claim a path the router also registers.
 pub fn registry(
     routes: &[&'static str],
-    nav: &[(&'static str, &'static str, i32)],
+    nav: &[(&'static str, &'static str, Option<i32>)],
     layouts: &Layouts,
 ) -> Registry {
     Registry {
@@ -276,7 +276,7 @@ mod tests {
     fn test_site() -> Site {
         Site::new(&FIXTURES)
             .route("/count", get(|| async { "registered" }))
-            .nav("/count", "Count", 99)
+            .nav_at("/count", "Count", 99)
             .layout(SHOUT)
     }
 

@@ -114,9 +114,10 @@ pub struct Registry {
     // Paths of routes registered in code. They take precedence: content at
     // one of them is skipped with a warning.
     pub routes: Vec<&'static str>,
-    // Nav entries for registered routes: (path, label, order). Each path must
-    // be in `routes`.
-    pub nav: Vec<(&'static str, &'static str, i32)>,
+    // Nav entries for registered routes: (path, label, order), in the
+    // site's order; no order follows content's entries. Each path must be in
+    // `routes`.
+    pub nav: Vec<(&'static str, &'static str, Option<i32>)>,
     // Template names a doc's `layout`/`default_layout` may select.
     pub doc_layouts: Vec<&'static str>,
     // Template names a listing's `layout`/`default_index_layout` may select.
@@ -182,7 +183,18 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
     };
     loader.walk(root, "", None, &Schema::default())?;
     let mut in_nav = HashSet::new();
+    // An entry without an order follows content's, in the site's order.
+    let mut next = loader
+        .nav
+        .iter()
+        .map(|(order, _)| *order)
+        .max()
+        .unwrap_or(0);
     for &(path, label, order) in &loader.registry.nav {
+        let order = order.unwrap_or_else(|| {
+            next = next.saturating_add(1);
+            next
+        });
         if !registered.contains(path) {
             return Err(format!(
                 "nav entry {label}: {path} is not a registered route"
@@ -1326,6 +1338,8 @@ mod tests {
     }
 
     #[test]
+    // A placed entry (`nav_at`) interleaves with content's; the rest follow
+    // content's in the site's order (Todos before Calendar, not by path).
     fn route_nav_interleaves_with_content_nav() -> Result<(), String> {
         static TREE: Dir = Dir::new(
             "",
@@ -1337,8 +1351,12 @@ mod tests {
         let c = load(
             &TREE,
             Registry {
-                routes: vec!["/book"],
-                nav: vec![("/book", "Book", 2)],
+                routes: vec!["/book", "/todos", "/calendar"],
+                nav: vec![
+                    ("/todos", "Todos", None),
+                    ("/book", "Book", Some(2)),
+                    ("/calendar", "Calendar", None),
+                ],
                 ..Registry::default()
             },
         )?;
@@ -1352,12 +1370,14 @@ mod tests {
             [
                 ("Home", "/", true),
                 ("Book", "/book", false),
-                ("About", "/about", true)
+                ("About", "/about", true),
+                ("Todos", "/todos", false),
+                ("Calendar", "/calendar", false)
             ]
         );
 
         let unregistered = Registry {
-            nav: vec![("/nope", "Nope", 0)],
+            nav: vec![("/nope", "Nope", None)],
             ..Registry::default()
         };
         assert_eq!(
@@ -1367,7 +1387,7 @@ mod tests {
 
         let twice = Registry {
             routes: vec!["/book"],
-            nav: vec![("/book", "Book", 2), ("/book", "Again", 4)],
+            nav: vec![("/book", "Book", Some(2)), ("/book", "Again", None)],
             ..Registry::default()
         };
         assert_eq!(

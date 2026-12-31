@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `Site::nav(path, label)` takes no order: a site's entries
+  follow content's `nav`/`order` entries, in the order it calls `nav`, so
+  adding one needs no renumbering. `Site::nav_at(path, label, order)` places
+  one by order among content's (the old `nav`).
+
 ## [0.11.5] - 2026-12-31
 
 ### Added

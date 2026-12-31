@@ -21,13 +21,13 @@ Site::new(&CONTENT).route("/hello", get(hello))
 
 `page` wraps a body in the same frame as every other page: head, stylesheet, and nav. Add `axum` and `maud` to your dependencies to write routes.
 
-To list a route in the nav, give it a label and an `order`; it sorts among content's `nav`/`order` entries:
+To list a route in the nav, give it a label. Entries follow content's `nav`/`order` entries, in the order you call `nav`:
 
 ```rust
-Site::new(&CONTENT).route("/hello", get(hello)).nav("/hello", "Hello", 2)
+Site::new(&CONTENT).route("/hello", get(hello)).nav("/hello", "Hello")
 ```
 
-The path must be a registered route with no other nav entry, or the site fails to load. Over SSH the entry appears only if the route has a terminal version (see [Over SSH](#over-ssh)).
+To place one before or between content's entries, `nav_at` takes an `order` to sort by among them: `.nav_at("/hello", "Hello", 2)`. The path must be a registered route with no other nav entry, or the site fails to load. Over SSH the entry appears only if the route has a terminal version (see [Over SSH](#over-ssh)).
 
 For state built in your `main` (a database pool, a client, config), make the site with `Site::with_state`. It's the router's state, so handlers take it with Axum's `State`, and screens, actions and the SSH lookup get it too, with no cloning into closures:
 
@@ -84,7 +84,7 @@ use sherwood::ratatui::text::Text;
 Site::new(&CONTENT)
     .route("/hello", hello)
     .screen("/hello", |_ctx| async { Ok::<_, String>(Text::from("Hello")) })
-    .nav("/hello", "Hello", 2)
+    .nav("/hello", "Hello")
 ```
 
 Over SSH, the route's nav entry then gets a key. Its screen loads when opened, and `r` reloads it. The function can capture your own state (a database pool) like a route, and receives a `ScreenContext` with the site's `content`. If it returns an error, or takes longer than 10 seconds, the error is logged and the visitor sees a short message instead. The time limit can only interrupt the function at an `.await`, so keep blocking work (a synchronous database driver, a long computation) in `tokio::task::spawn_blocking`. Over SSH, a screen opens by its nav entry's key: give it one with `Site::nav`, or it can't be reached (the site warns at startup). Forms stay on the web: a screen is read-only. The path must be a registered route given one screen, or the site fails to load.
