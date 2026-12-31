@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field's `Marks` (`focus`, `aria-invalid`, `aria-describedby`, set only if
   the refusal is about it; `Marks::when` for an id built at runtime). The
   login form uses them.
+- `Accounts::sign_up()`: open sign-up at `/signup`, Sherwood's form (the
+  refused field marked with `sherwood::form`), made, signed in and sent
+  home, limited to 5 a minute per client as logins are, with "Sign up"
+  beside "Log in" in the nav. A site with rules of its own keeps writing
+  its own route over `SignUp`.
+- `accounts::Field::id()`: a sign-up field's input id (`"username"`,
+  `"password"`), for a `form::Refusal`.
 - `sherwood::message(content, status, heading, text, back)`: a page that
   says one thing (a heading, the text as an alert, a link back), for
   "gone" and "can't be reached". The accounts' "Unavailable" page uses it.

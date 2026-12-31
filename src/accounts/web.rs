@@ -154,8 +154,92 @@ pub async fn nav<S, A: Account>(req: FrameRequest<S>) -> Option<Markup> {
             form method="post" action="/logout" { button.button-link { "Log out" } }
         } @else {
             a href="/login" { "Log in" }
+            @if req.extension::<SignUpPage>().is_some() {
+                " · " a href="/signup" { "Sign up" }
+            }
         }
     })
+}
+
+// Set when sign-up is open (`Accounts::sign_up`): the nav offers it.
+#[derive(Clone, Copy)]
+pub(super) struct SignUpPage;
+
+// What the sign-up form posts. Missing fields are empty, refused by the
+// rules rather than axum.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct NewAccount {
+    username: String,
+    password: String,
+}
+
+// GET /signup: the form; the signed in go home.
+pub async fn signup_form<St: Store>(
+    content: SiteContent,
+    Extension(Home(home)): Extension<Home>,
+    current: Option<SignedIn<St::Account>>,
+) -> Response {
+    if current.is_some() {
+        return Redirect::to(home).into_response();
+    }
+    Html(page("Sign up", &signup_page("", None), &content)).into_response()
+}
+
+// POST /signup: made and signed in, then home; else the form again, the
+// refused field marked (busy: try again).
+pub async fn signup<St: Store>(
+    content: SiteContent,
+    Extension(Home(home)): Extension<Home>,
+    sign_up: SignUp<St>,
+    Form(new): Form<NewAccount>,
+) -> Response {
+    let name = new.username.trim();
+    let refused = |status, field: Field, message| {
+        let problem = crate::form::Refusal {
+            field: field.id(),
+            message,
+        };
+        let body = signup_page(name, Some(problem));
+        (status, Html(page("Sign up", &body, &content))).into_response()
+    };
+    match sign_up.create(name, &new.password).await {
+        Ok(SignedUp::Made(_)) => Redirect::to(home).into_response(),
+        Ok(SignedUp::Refused { field, message }) => {
+            refused(StatusCode::UNPROCESSABLE_ENTITY, field, message)
+        }
+        Err(backend::Error::Busy) => refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Field::Name,
+            "Busy: try again in a moment.",
+        ),
+        Err(err) => failed(&content, &err),
+    }
+}
+
+// The sign-up form, the refused field marked and focused (else the name).
+// The password is never echoed back.
+fn signup_page(name: &str, problem: Option<crate::form::Refusal>) -> Markup {
+    use crate::form::Marks;
+    let name_marks = Marks::of(problem, Field::Name.id());
+    let password_marks = Marks::of(problem, Field::Password.id());
+    html! {
+        h1 { "Sign up" }
+        form method="post" action="/signup" {
+            @if let Some(problem) = problem { (problem.error()) }
+            label for="username" { "Name" }
+            input id="username" name="username" value=(name) required
+                autocomplete="username" autofocus[name_marks.focus || problem.is_none()]
+                aria-invalid=[name_marks.invalid] aria-describedby=[name_marks.described];
+            label for="password" { "Password" }
+            input id="password" name="password" type="password" required
+                autocomplete="new-password" autofocus[password_marks.focus]
+                aria-invalid=[password_marks.invalid]
+                aria-describedby=[password_marks.described];
+            button { "Sign up" }
+        }
+        p { "Have an account? " a href="/login" { "Log in" } "." }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -287,6 +371,18 @@ pub enum SignedUp<A> {
 pub enum Field {
     Name,
     Password,
+}
+
+impl Field {
+    /// Its input's id, as Sherwood's forms name it (`"username"`,
+    /// `"password"`), for a [`Refusal`](crate::form::Refusal).
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Name => "username",
+            Self::Password => "password",
+        }
+    }
 }
 
 impl<St: Store> SignUp<St> {

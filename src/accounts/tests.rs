@@ -1108,3 +1108,110 @@ async fn a_test_of_a_site_that_wont_start_fails() -> Result<(), BoxError> {
     assert!(crate::testing::screen(&site, "/book", ctx()).await.is_err());
     Ok(())
 }
+
+// A site with open sign-up (`Accounts::sign_up`), home at `/mine`.
+async fn open_site() -> Result<(Router, Users), BoxError> {
+    let users = Users::default();
+    users.insert("ada", &HASH).await?;
+    let site = Site::new(&FIXTURES)
+        .accounts(
+            Accounts::new(users.clone(), Sessions::default())
+                .home("/mine")
+                .sign_up(),
+        )
+        .route(
+            "/mine",
+            signed_in(routing::get(|SignedIn(user): SignedIn<User>| async move {
+                user.name
+            })),
+        );
+    Ok((site.router(&site.load()?), users))
+}
+
+// Open sign-up: offered in the nav signed out (not when closed); the form;
+// a new account made, signed in and sent home; a refusal at its field,
+// the password never echoed; the signed in sent home from the form.
+#[tokio::test]
+async fn open_sign_up_makes_an_account_and_signs_it_in() -> Result<(), BoxError> {
+    let (closed, _, _) = site().await?;
+    let page = body_string(closed.clone().oneshot(get("/")?).await?).await?;
+    assert!(!page.contains("/signup"), "{page}");
+    let res = closed.oneshot(get("/signup")?).await?;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let (app, users) = open_site().await?;
+    let page = body_string(app.clone().oneshot(get("/")?).await?).await?;
+    assert!(
+        page.contains(r#"<a href="/login">Log in</a> · <a href="/signup">Sign up</a>"#),
+        "{page}"
+    );
+    let form = body_string(app.clone().oneshot(get("/signup")?).await?).await?;
+    assert!(
+        form.contains(r#"<form method="post" action="/signup">"#),
+        "{form}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(post("/signup", "username=bea&password=short")?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let page = body_string(res).await?;
+    assert!(
+        page.contains(r#"<div id="password-error" role="alert">"#),
+        "{page}"
+    );
+    assert!(page.contains(r#"autocomplete="new-password" autofocus aria-invalid="true" aria-describedby="password-error""#), "{page}");
+    assert!(
+        page.contains(r#"value="bea""#) && !page.contains("short"),
+        "{page}"
+    );
+    let res = app
+        .clone()
+        .oneshot(post("/signup", "username=ADA&password=correct+horse")?)
+        .await?;
+    let page = body_string(res).await?;
+    assert!(
+        page.contains(r#"<div id="username-error" role="alert">That name is taken.</div>"#),
+        "{page}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(post("/signup", "username=bea&password=correct+horse")?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), Some("/mine"));
+    let cookie = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .ok_or("no cookie")?;
+    let cookie = HeaderValue::from_str(cookie)?;
+    assert_eq!(mine(&app, &cookie).await?, StatusCode::OK, "signed in");
+    assert!(users.by_name("bea").await?.is_some());
+    let res = app
+        .oneshot(with(&cookie, get_builder("/signup")).body(axum::body::Body::empty())?)
+        .await?;
+    assert_eq!(location(&res), Some("/mine"));
+    Ok(())
+}
+
+// Sign-ups are limited to 5 a minute per client, as logins are.
+#[tokio::test]
+async fn sign_ups_are_rate_limited() -> Result<(), BoxError> {
+    let (app, _) = open_site().await?;
+    let client = std::net::SocketAddr::from(([8, 8, 8, 8], 1234));
+    let app = app.layer(axum::extract::connect_info::MockConnectInfo(client));
+    let mut last = StatusCode::OK;
+    for _ in 0..6 {
+        last = app
+            .clone()
+            .oneshot(post("/signup", "username=x&password=short")?)
+            .await?
+            .status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}

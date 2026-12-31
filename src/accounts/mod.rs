@@ -110,6 +110,7 @@ pub struct Accounts<St, Ss> {
     store: St,
     sessions: Ss,
     home: &'static str,
+    sign_up: bool,
 }
 
 impl<St: Store, Ss> Accounts<St, Ss> {
@@ -119,6 +120,7 @@ impl<St: Store, Ss> Accounts<St, Ss> {
             store,
             sessions,
             home: "/",
+            sign_up: false,
         }
     }
 
@@ -126,6 +128,17 @@ impl<St: Store, Ss> Accounts<St, Ss> {
     #[must_use]
     pub const fn home(mut self, path: &'static str) -> Self {
         self.home = path;
+        self
+    }
+
+    /// Open sign-up: anyone can make an account at `/signup` (`GET`, the
+    /// form; `POST`, made, signed in and sent home), limited to 5 a minute
+    /// per client as logins are, with "Sign up" beside "Log in" in the nav.
+    /// Off by default (accounts by command, `cli`); a site with its own rules
+    /// (invitations) writes its own route over [`SignUp`] instead.
+    #[must_use]
+    pub const fn sign_up(mut self) -> Self {
+        self.sign_up = true;
         self
     }
 }
@@ -149,6 +162,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             store,
             sessions,
             home,
+            sign_up,
         } = accounts;
         let auth = backend::layer(store, sessions::UpdateOnly::new(sessions.clone()));
         self.layers.push(Box::new(move |router| {
@@ -166,9 +180,25 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let login = get(web::login_form::<St>)
             .post(web::login::<St>)
             .layer(Extension(web::Home(home)));
-        self.route("/login", login)
+        let site = self
+            .route("/login", login)
             .route("/logout", post(web::logout::<St>))
-            .rate_limit("/login", 5)
+            .rate_limit("/login", 5);
+        if !sign_up {
+            return site;
+        }
+        let mut site = site
+            .route(
+                "/signup",
+                get(web::signup_form::<St>)
+                    .post(web::signup::<St>)
+                    .layer(Extension(web::Home(home))),
+            )
+            .rate_limit("/signup", 5);
+        // For the nav's "Sign up".
+        site.layers
+            .push(Box::new(|router| router.layer(Extension(web::SignUpPage))));
+        site
     }
 }
 

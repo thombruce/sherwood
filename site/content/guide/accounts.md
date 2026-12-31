@@ -133,7 +133,15 @@ read -rs pw && printf '%s' "$pw" | mysite add-user ada
 
 `set-password NAME` changes a password and signs that account's sessions out.
 
-For open sign-up, write your own route and use `SignUp`. It checks the name (3–30 letters, digits, `-` or `_`) and the password (8–1024 characters), stores the account, and signs it in. Rate-limit the route: each sign-up hashes a password, and hashing shares its 4 slots with logins.
+For open sign-up, let anyone make an account:
+
+```rust
+.accounts(Accounts::new(Db(pool.clone()), sessions).home("/book").sign_up())
+```
+
+That serves `/signup`, Sherwood's form: it checks the name (3–30 letters, digits, `-` or `_`) and the password (8–1024 characters), stores the account, signs it in and sends it home, or shows the form again with the refused field marked. It's limited to 5 a minute per client, as logins are (each sign-up hashes a password, sharing the 4 slots logins use), and the nav offers "Sign up" beside "Log in".
+
+With rules of your own (an invitation code, say), write your own route and use `SignUp`, which does the checking, storing and signing in; `Field::id()` names a refused field's input (`"username"`, `"password"`) for [`sherwood::form`](/guide/routes#form-errors). Rate-limit the route:
 
 ```rust
 .route("/signup", get(sign_up_form).post(sign_up))
@@ -142,7 +150,7 @@ For open sign-up, write your own route and use `SignUp`. It checks the name (3�
 async fn sign_up(sign_up: SignUp<Pool>, Form(form): Form<NewAccount>) -> Response {
     match sign_up.create(&form.name, &form.password).await {
         Ok(SignedUp::Made(_)) => Redirect::to("/book").into_response(),
-        Ok(SignedUp::Refused { field, message }) => /* the form, `field` (Field::Name or Password) marked */,
+        Ok(SignedUp::Refused { field, message }) => /* the form, Refusal { field: field.id(), message } marked */,
         Err(accounts::Error::Busy) => /* a 503: try again in a moment */,
         Err(err) => /* a 500 */,
     }
