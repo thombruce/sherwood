@@ -67,6 +67,55 @@ pub async fn body_string(res: Response) -> Result<String, BoxError> {
     Ok(String::from_utf8(bytes.to_vec())?)
 }
 
+/// Runs the action a site registered on `path`'s screen under `key`
+/// (`Site::action`), as a visitor pressing it and typing `input` would.
+///
+/// With the same timeout, and errors turned into a "try again" refusal. An
+/// action that's `signed_in()` isn't offered to an anonymous visitor
+/// (`ctx.user` is `None`), and this says so, as no action on that key does.
+///
+/// # Errors
+///
+/// No action on `path` under `key`, or one not offered to this visitor.
+pub async fn act<S: Clone + Send + Sync + 'static>(
+    site: &crate::Site<S>,
+    path: &str,
+    key: char,
+    ctx: crate::ScreenContext<S>,
+    input: &str,
+) -> Result<crate::Outcome, BoxError> {
+    let (path, action, run) = site
+        .actions
+        .iter()
+        .find(|(p, a, _)| *p == path && a.key == key)
+        .ok_or_else(|| format!("no action on {path} under {key:?}"))?;
+    if action.signed_in && ctx.user.is_none() {
+        return Err(
+            format!("{path}'s {key:?} is for the signed in, not offered to this visitor").into(),
+        );
+    }
+    Ok(crate::screen::act(run, path, ctx, input.to_owned()).await)
+}
+
+/// The text of the screen a site registered at `path` (`Site::screen`), as
+/// a visitor opening it would see it: a failure as its message.
+///
+/// # Errors
+///
+/// No screen at `path`.
+pub async fn screen<S: Clone + Send + Sync + 'static>(
+    site: &crate::Site<S>,
+    path: &str,
+    ctx: crate::ScreenContext<S>,
+) -> Result<ratatui::text::Text<'static>, BoxError> {
+    let (path, load) = site
+        .screens
+        .iter()
+        .find(|(p, _)| *p == path)
+        .ok_or_else(|| format!("no screen at {path}"))?;
+    Ok(crate::screen::load(load, path, ctx).await)
+}
+
 /// Signs `name` in through `/login` (with `Site::accounts`): the session's
 /// `Cookie` header, to add to the requests that follow.
 ///

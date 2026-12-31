@@ -17,7 +17,7 @@ Who may sign up, and what an account may see or change, stay your site's.
 
 ```toml
 [dependencies]
-sherwood = { version = "0.11.4", features = ["accounts"] }
+sherwood = { version = "0.11.5", features = ["accounts"] }
 tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] } # or "sqlite"
 ```
 
@@ -215,3 +215,5 @@ assert_eq!(todos_screen(anonymous).await?.to_string(), SIGN_IN);
 let ada = screen_context(pool, content, Some(ada_user));
 assert!(todos_screen(ada).await?.to_string().contains("Milk"));
 ```
+
+`sherwood::testing::screen(&site, "/todos", ctx)` and `act(&site, "/todos", 'x', ctx, "17")` run what your site registered at that path and on that key, as a visitor would. That tests the wiring too: which function each key runs, and that a `signed_in()` action isn't offered to an anonymous visitor.

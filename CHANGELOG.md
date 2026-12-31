@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-31
+
+### Added
+
+- `sherwood::testing::screen(&site, path, ctx)` and `act(&site, path, key,
+  ctx, input)`: a site's registered SSH screen and actions run by path and
+  key, as a visitor would (the same timeout, a failure as its message or a
+  "try again" refusal, a `signed_in()` action not offered to an anonymous
+  visitor), so a test checks which function each key runs.
+
 ## [0.11.4] - 2026-12-31
 
 ### Added
