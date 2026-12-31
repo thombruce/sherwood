@@ -288,8 +288,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self
     }
 
-    /// As [`nav`](Self::nav), placed by `order` among content's entries (and
-    /// the site's): for an entry before or between content's.
+    /// As [`nav`](Self::nav), placed by `order` among content's entries and
+    /// other `nav_at` ones (all before `nav`'s): for an entry before or
+    /// between content's.
     #[must_use]
     pub fn nav_at(mut self, path: &'static str, label: &'static str, order: i32) -> Self {
         self.nav.push((path, label, Some(order)));

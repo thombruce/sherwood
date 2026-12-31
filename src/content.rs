@@ -183,18 +183,10 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
     };
     loader.walk(root, "", None, &Schema::default())?;
     let mut in_nav = HashSet::new();
-    // An entry without an order follows content's, in the site's order.
-    let mut next = loader
-        .nav
-        .iter()
-        .map(|(order, _)| *order)
-        .max()
-        .unwrap_or(0);
+    // Placed entries sort among content's; the rest follow them all, in
+    // the site's order (unnumbered, so nothing ties).
+    let mut after = Vec::new();
     for &(path, label, order) in &loader.registry.nav {
-        let order = order.unwrap_or_else(|| {
-            next = next.saturating_add(1);
-            next
-        });
         if !registered.contains(path) {
             return Err(format!(
                 "nav entry {label}: {path} is not a registered route"
@@ -203,14 +195,15 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
         if !in_nav.insert(path) {
             return Err(format!("route {path} is given more than one nav entry"));
         }
-        loader.nav.push((
-            order,
-            NavLink {
-                label: label.to_owned(),
-                path: path.to_owned(),
-                target: None,
-            },
-        ));
+        let link = NavLink {
+            label: label.to_owned(),
+            path: path.to_owned(),
+            target: None,
+        };
+        match order {
+            Some(order) => loader.nav.push((order, link)),
+            None => after.push(link),
+        }
     }
     let Loader {
         docs,
@@ -223,7 +216,7 @@ pub fn load(root: &Dir, registry: Registry) -> Result<Content, String> {
     Ok(Content {
         docs,
         listings,
-        nav: nav.into_iter().map(|(_, link)| link).collect(),
+        nav: nav.into_iter().map(|(_, link)| link).chain(after).collect(),
         home,
         layouts: Layouts::default(),
         assets: Assets::default(),
@@ -1375,6 +1368,30 @@ mod tests {
                 ("Calendar", "/calendar", false)
             ]
         );
+        // A placed entry past content's highest still comes before every
+        // unplaced one, whatever their paths; content near the top of the
+        // range changes nothing.
+        static HIGH: Dir = Dir::new(
+            "",
+            &[DirEntry::File(File::new(
+                "index.md",
+                b"---\nnav: Home\norder: 2147483646\n---\n",
+            ))],
+        );
+        let c = load(
+            &HIGH,
+            Registry {
+                routes: vec!["/z", "/y", "/a"],
+                nav: vec![
+                    ("/z", "Zed", None),
+                    ("/y", "Yak", None),
+                    ("/a", "Alpha", Some(i32::MAX)),
+                ],
+                ..Registry::default()
+            },
+        )?;
+        let labels: Vec<&str> = c.nav.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["Home", "Alpha", "Zed", "Yak"]);
 
         let unregistered = Registry {
             nav: vec![("/nope", "Nope", None)],
