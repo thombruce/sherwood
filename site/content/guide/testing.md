@@ -8,7 +8,7 @@ A site is tested without a port: build its router and send it requests with `tow
 
 ```toml
 [dev-dependencies]
-sherwood = { version = "0.11.4", features = ["testing"] }
+sherwood = { version = "0.11.5", features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }
 ```
 
@@ -97,3 +97,7 @@ let html = hello(SiteContent::new(content)).await;
 ## Screens and hooks
 
 `ScreenContext` and `FrameRequest` can't be built outside the engine. Keep the logic of a screen, action or frame in a plain function of your state and test that; the registered closure just calls it. A frame also shows in every page's nav, so a router test can check it there.
+
+## SSH screens and actions
+
+With accounts, `sherwood::testing::screen_context` builds what an SSH visitor's screens and actions get, and `screen` and `act` run what your site registered by path and key, as that visitor would. See [Accounts](/guide/accounts/) for an example.

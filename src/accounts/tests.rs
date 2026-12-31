@@ -1014,3 +1014,97 @@ fn a_test_screen_context_is_a_visitors() -> Result<(), BoxError> {
     assert!(anonymous.account::<User>().is_none() && anonymous.user.is_none());
     Ok(())
 }
+
+// A test runs a site's registered screen and actions by path and key, as
+// a visitor would: the right function for the key, a signed-in action only
+// for the signed in, and no action on a key that has none.
+#[tokio::test]
+async fn a_test_runs_a_sites_screens_and_actions() -> Result<(), BoxError> {
+    use crate::{Action, Outcome};
+    let site = Site::new(&FIXTURES)
+        .route("/book", routing::get(|| async { "the book" }))
+        .screen("/book", |ctx: crate::ScreenContext| async move {
+            Ok::<_, String>(ratatui::text::Text::from(ctx.user.unwrap_or_default()))
+        })
+        .action(
+            "/book",
+            Action::new('s', "sign", "Message").signed_in(),
+            |_, input: String| async move {
+                Ok::<_, String>(if input == "hi" {
+                    Outcome::Done
+                } else {
+                    Outcome::Rejected("not hi".into())
+                })
+            },
+        )
+        .action(
+            "/book",
+            Action::new('x', "fail", "Anything"),
+            |_, _| async { Err::<Outcome, _>("broken") },
+        )
+        .ssh_identity(|(): (), _: crate::SshKey| async { Ok::<_, String>(None) });
+    let content = site.load()?;
+    let ada = User {
+        id: 1,
+        name: "ada".to_owned(),
+        hash: String::new(),
+    };
+    let signed = || crate::testing::screen_context((), content.clone(), Some(ada.clone()));
+    let anonymous = || crate::testing::screen_context((), content.clone(), None::<User>);
+
+    let text = crate::testing::screen(&site, "/book", signed()).await?;
+    assert_eq!(text.to_string(), "ada");
+    assert!(
+        crate::testing::screen(&site, "/nowhere", signed())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        crate::testing::act(&site, "/book", 's', signed(), "hi").await?,
+        Outcome::Done
+    ));
+    assert!(matches!(
+        crate::testing::act(&site, "/book", 's', signed(), "no").await?,
+        Outcome::Rejected(_)
+    ));
+    let err = crate::testing::act(&site, "/book", 's', anonymous(), "hi")
+        .await
+        .err();
+    assert!(err.is_some_and(|e| e.to_string().contains("for the signed in")));
+    assert!(
+        crate::testing::act(&site, "/book", 'z', signed(), "")
+            .await
+            .is_err(),
+        "no action on z"
+    );
+    // A failure is a refusal to try again, as a visitor sees it.
+    let failed = crate::testing::act(&site, "/book", 'x', anonymous(), "").await?;
+    assert!(matches!(failed, Outcome::Rejected(message) if message.contains("Try again")));
+    Ok(())
+}
+
+// The helpers run `load`'s checks: a site that wouldn't start (an action on
+// a reserved key) fails the test, not just at serve.
+#[tokio::test]
+async fn a_test_of_a_site_that_wont_start_fails() -> Result<(), BoxError> {
+    use crate::{Action, Outcome};
+    let site = Site::new(&FIXTURES)
+        .route("/book", routing::get(|| async { "the book" }))
+        .screen("/book", |_: crate::ScreenContext| async {
+            Ok::<_, String>(ratatui::text::Text::from("book"))
+        })
+        .action(
+            "/book",
+            Action::new('q', "quit?", "Anything"),
+            |_, _| async { Ok::<_, String>(Outcome::Done) },
+        );
+    let content = Site::new(&FIXTURES).load()?;
+    let ctx = || crate::testing::screen_context((), content.clone(), None::<User>);
+    assert!(
+        crate::testing::act(&site, "/book", 'q', ctx(), "")
+            .await
+            .is_err()
+    );
+    assert!(crate::testing::screen(&site, "/book", ctx()).await.is_err());
+    Ok(())
+}
