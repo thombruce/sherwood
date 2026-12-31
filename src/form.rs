@@ -4,8 +4,13 @@
 //! marked invalid, described by the message and focused, so a screen reader
 //! hears the message with the field. Drizzle styles `aria-invalid`.
 //!
-//! ```ignore
-//! use sherwood::form::{self, Marks, Refusal};
+//! A field that takes the cursor when nothing's refused adds that itself
+//! (`m.focus || problem.is_none()`); an id built at runtime takes
+//! [`Marks::when`].
+//!
+//! ```
+//! use maud::{Markup, html};
+//! use sherwood::form::{Marks, Refusal};
 //!
 //! fn fields(title: &str, problem: Option<Refusal>) -> Markup {
 //!     let marks = Marks::of(problem, "title");
@@ -17,6 +22,10 @@
 //!             aria-describedby=[marks.described];
 //!     }
 //! }
+//!
+//! let refused = Refusal { field: "title", message: "Add a title." };
+//! let page = fields("", Some(refused)).into_string();
+//! assert!(page.contains(r#"aria-describedby="title-error""#));
 //! ```
 use maud::{Markup, html};
 
@@ -65,13 +74,21 @@ impl Marks {
     /// `field`'s marks: set if `problem` is about it, else none.
     #[must_use]
     pub fn of(problem: Option<Refusal>, field: &str) -> Self {
-        problem
-            .filter(|problem| problem.field == field)
-            .map_or_else(Self::default, |problem| Self {
-                focus: true,
-                invalid: Some("true"),
-                described: Some(error_id(problem.field)),
-            })
+        Self::when(problem.is_some_and(|problem| problem.field == field), field)
+    }
+
+    /// `field`'s marks, set if `refused`: for a field whose id is built at
+    /// runtime (`subtask-17`), with its message from [`error`].
+    #[must_use]
+    pub fn when(refused: bool, field: &str) -> Self {
+        if !refused {
+            return Self::default();
+        }
+        Self {
+            focus: true,
+            invalid: Some("true"),
+            described: Some(error_id(field)),
+        }
     }
 }
 
@@ -96,6 +113,9 @@ mod tests {
         assert_eq!(title.described.as_deref(), Some("title-error"));
         assert_eq!(Marks::of(problem, "due"), Marks::default());
         assert_eq!(Marks::of(None, "title"), Marks::default());
+        let built = Marks::when(true, "subtask-17");
+        assert_eq!(built.described.as_deref(), Some("subtask-17-error"));
+        assert_eq!(Marks::when(false, "subtask-17"), Marks::default());
         let alert = problem.map(Refusal::error).map(maud::Markup::into_string);
         assert_eq!(
             alert.as_deref(),

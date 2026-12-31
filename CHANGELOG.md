@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sherwood::form`, accessible form errors: a `Refusal` (field and
   message), `error`/`error_id` (the message as an alert with an id), and a
   field's `Marks` (`focus`, `aria-invalid`, `aria-describedby`, set only if
-  the refusal is about it). The login form uses them.
+  the refusal is about it; `Marks::when` for an id built at runtime). The
+  login form uses them.
 
 ### Changed
 
