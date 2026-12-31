@@ -17,7 +17,7 @@ Who may sign up, and what an account may see or change, stay your site's.
 
 ```toml
 [dependencies]
-sherwood = { version = "0.11.5", features = ["accounts"] }
+sherwood = { version = "0.12", features = ["accounts"] }
 tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] } # or "sqlite"
 ```
 
