@@ -76,7 +76,10 @@ pub async fn body_string(res: Response) -> Result<String, BoxError> {
 ///
 /// # Errors
 ///
-/// No action on `path` under `key`, or one not offered to this visitor.
+/// The site wouldn't start (`Site::load`'s checks on its screens and
+/// actions), no action on `path` under `key`, or one not offered to this
+/// visitor.
+#[cfg(feature = "accounts")]
 pub async fn act<S: Clone + Send + Sync + 'static>(
     site: &crate::Site<S>,
     path: &str,
@@ -84,6 +87,7 @@ pub async fn act<S: Clone + Send + Sync + 'static>(
     ctx: crate::ScreenContext<S>,
     input: &str,
 ) -> Result<crate::Outcome, BoxError> {
+    checked(site)?;
     let (path, action, run) = site
         .actions
         .iter()
@@ -97,17 +101,29 @@ pub async fn act<S: Clone + Send + Sync + 'static>(
     Ok(crate::screen::act(run, path, ctx, input.to_owned()).await)
 }
 
+// What `Site::load` checks of a site's screens and actions, so a test
+// can't pass on a site that won't start.
+#[cfg(feature = "accounts")]
+fn checked<S: Clone + Send + Sync + 'static>(site: &crate::Site<S>) -> Result<(), BoxError> {
+    site.check_screens()?;
+    site.check_actions()?;
+    site.check_accounts()?;
+    Ok(())
+}
+
 /// The text of the screen a site registered at `path` (`Site::screen`), as
 /// a visitor opening it would see it: a failure as its message.
 ///
 /// # Errors
 ///
-/// No screen at `path`.
+/// The site wouldn't start (`Site::load`'s checks), or no screen at `path`.
+#[cfg(feature = "accounts")]
 pub async fn screen<S: Clone + Send + Sync + 'static>(
     site: &crate::Site<S>,
     path: &str,
     ctx: crate::ScreenContext<S>,
 ) -> Result<ratatui::text::Text<'static>, BoxError> {
+    checked(site)?;
     let (path, load) = site
         .screens
         .iter()

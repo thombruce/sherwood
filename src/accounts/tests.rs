@@ -1072,13 +1072,39 @@ async fn a_test_runs_a_sites_screens_and_actions() -> Result<(), BoxError> {
         .err();
     assert!(err.is_some_and(|e| e.to_string().contains("for the signed in")));
     assert!(
-        crate::testing::act(&site, "/book", 'q', signed(), "")
+        crate::testing::act(&site, "/book", 'z', signed(), "")
             .await
             .is_err(),
-        "no action on q"
+        "no action on z"
     );
     // A failure is a refusal to try again, as a visitor sees it.
     let failed = crate::testing::act(&site, "/book", 'x', anonymous(), "").await?;
     assert!(matches!(failed, Outcome::Rejected(message) if message.contains("Try again")));
+    Ok(())
+}
+
+// The helpers run `load`'s checks: a site that wouldn't start (an action on
+// a reserved key) fails the test, not just at serve.
+#[tokio::test]
+async fn a_test_of_a_site_that_wont_start_fails() -> Result<(), BoxError> {
+    use crate::{Action, Outcome};
+    let site = Site::new(&FIXTURES)
+        .route("/book", routing::get(|| async { "the book" }))
+        .screen("/book", |_: crate::ScreenContext| async {
+            Ok::<_, String>(ratatui::text::Text::from("book"))
+        })
+        .action(
+            "/book",
+            Action::new('q', "quit?", "Anything"),
+            |_, _| async { Ok::<_, String>(Outcome::Done) },
+        );
+    let content = Site::new(&FIXTURES).load()?;
+    let ctx = || crate::testing::screen_context((), content.clone(), None::<User>);
+    assert!(
+        crate::testing::act(&site, "/book", 'q', ctx(), "")
+            .await
+            .is_err()
+    );
+    assert!(crate::testing::screen(&site, "/book", ctx()).await.is_err());
     Ok(())
 }
