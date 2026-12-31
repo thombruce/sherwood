@@ -8,7 +8,7 @@ Signing in by name and password, behind the `accounts` feature. Your site keeps 
 
 - checking passwords: argon2, at most 4 at a time, and as long for an unknown name;
 - sessions and their cookie (`__Host-id`, 30 days of inactivity);
-- `/login` and `/logout`, with logins limited to 5 a minute per client;
+- `/login` and `/logout`, with logins limited to 5 a minute per client (and `/signup`, if you open sign-up);
 - the guard on routes, and the signed-in account in your handlers;
 - the nav's account line;
 - the account commands.
@@ -103,7 +103,7 @@ Layers you add with `.layer` *before* `.accounts(…)` run inside it and see the
 
 ## Your own nav
 
-The nav's account line is "Signed in as ada · Log out", or "Log in". To say more (an "SSH keys" link, "Sign up"), set your own `frame`, before or after `.accounts(…)`. It reads the account like this:
+The nav's account line is "Signed in as ada · Log out", or "Log in", with an "SSH keys" link when you link keys (`ssh_keys`) and "Sign up" when sign-up is open (`sign_up()`). To say something else, set your own `frame`, before or after `.accounts(…)`: it replaces the line, so it adds those links itself if you want them. It reads the account like this:
 
 ```rust
 .frame(|req: FrameRequest<Pool>| async move {

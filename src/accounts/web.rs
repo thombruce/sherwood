@@ -169,7 +169,7 @@ pub(super) struct SignUpPage;
 // rules rather than axum.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct NewAccount {
+pub(super) struct NewAccount {
     username: String,
     password: String,
 }
@@ -187,38 +187,42 @@ pub async fn signup_form<St: Store>(
 }
 
 // POST /signup: made and signed in, then home; else the form again, the
-// refused field marked (busy: try again).
-pub async fn signup<St: Store>(
+// refused field marked (busy: a message for the form, no field marked).
+// The signed in go home, as from the form: a form left open while they
+// signed in elsewhere mustn't make a second account and switch to it.
+pub(super) async fn signup<St: Store>(
     content: SiteContent,
     Extension(Home(home)): Extension<Home>,
+    current: Option<SignedIn<St::Account>>,
     sign_up: SignUp<St>,
     Form(new): Form<NewAccount>,
 ) -> Response {
+    if current.is_some() {
+        return Redirect::to(home).into_response();
+    }
     let name = new.username.trim();
-    let refused = |status, field: Field, message| {
-        let problem = crate::form::Refusal {
-            field: field.id(),
-            message,
-        };
+    let refused = |status, field, message| {
+        let problem = crate::form::Refusal { field, message };
         let body = signup_page(name, Some(problem));
         (status, Html(page("Sign up", &body, &content))).into_response()
     };
     match sign_up.create(name, &new.password).await {
         Ok(SignedUp::Made(_)) => Redirect::to(home).into_response(),
         Ok(SignedUp::Refused { field, message }) => {
-            refused(StatusCode::UNPROCESSABLE_ENTITY, field, message)
+            refused(StatusCode::UNPROCESSABLE_ENTITY, field.id(), message)
         }
         Err(backend::Error::Busy) => refused(
             StatusCode::SERVICE_UNAVAILABLE,
-            Field::Name,
+            "signup",
             "Busy: try again in a moment.",
         ),
         Err(err) => failed(&content, &err),
     }
 }
 
-// The sign-up form, the refused field marked and focused (else the name).
-// The password is never echoed back.
+// The sign-up form, the refused field marked and focused (else the name;
+// a refusal of the form, `signup`, marks neither). The password is never
+// echoed back.
 fn signup_page(name: &str, problem: Option<crate::form::Refusal>) -> Markup {
     use crate::form::Marks;
     let name_marks = Marks::of(problem, Field::Name.id());
@@ -229,7 +233,7 @@ fn signup_page(name: &str, problem: Option<crate::form::Refusal>) -> Markup {
             @if let Some(problem) = problem { (problem.error()) }
             label for="username" { "Name" }
             input id="username" name="username" value=(name) required
-                autocomplete="username" autofocus[name_marks.focus || problem.is_none()]
+                autocomplete="username" autofocus[!password_marks.focus]
                 aria-invalid=[name_marks.invalid] aria-describedby=[name_marks.described];
             label for="password" { "Password" }
             input id="password" name="password" type="password" required

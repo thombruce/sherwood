@@ -1170,6 +1170,7 @@ async fn open_sign_up_makes_an_account_and_signs_it_in() -> Result<(), BoxError>
         .clone()
         .oneshot(post("/signup", "username=ADA&password=correct+horse")?)
         .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let page = body_string(res).await?;
     assert!(
         page.contains(r#"<div id="username-error" role="alert">That name is taken.</div>"#),
@@ -1191,10 +1192,22 @@ async fn open_sign_up_makes_an_account_and_signs_it_in() -> Result<(), BoxError>
     let cookie = HeaderValue::from_str(cookie)?;
     assert_eq!(mine(&app, &cookie).await?, StatusCode::OK, "signed in");
     assert!(users.by_name("bea").await?.is_some());
+    // Signed in: no "Sign up"; the form and a post both go home, no
+    // second account made.
+    let home = with(&cookie, get_builder("/")).body(axum::body::Body::empty())?;
+    let page = body_string(app.clone().oneshot(home).await?).await?;
+    assert!(!page.contains("/signup"), "{page}");
     let res = app
+        .clone()
         .oneshot(with(&cookie, get_builder("/signup")).body(axum::body::Body::empty())?)
         .await?;
     assert_eq!(location(&res), Some("/mine"));
+    let again = with(&cookie, post_builder("/signup")).body(axum::body::Body::from(
+        "username=cat&password=correct+horse",
+    ))?;
+    let res = app.oneshot(again).await?;
+    assert_eq!(location(&res), Some("/mine"));
+    assert!(users.by_name("cat").await?.is_none(), "no second account");
     Ok(())
 }
 
@@ -1213,5 +1226,25 @@ async fn sign_ups_are_rate_limited() -> Result<(), BoxError> {
             .status();
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+// Busy (every check taken): a 503 and the form, its message the form's,
+// no field marked invalid.
+#[tokio::test(start_paused = true)]
+async fn a_busy_sign_up_says_so() -> Result<(), BoxError> {
+    let (app, _) = open_site().await?;
+    let held = super::backend::CHECKS.acquire_many(4).await?;
+    let res = app
+        .oneshot(post("/signup", "username=bea&password=correct+horse")?)
+        .await?;
+    drop(held);
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let page = body_string(res).await?;
+    assert!(
+        page.contains(r#"<div id="signup-error" role="alert">Busy: try again in a moment.</div>"#),
+        "{page}"
+    );
+    assert!(!page.contains("aria-invalid"), "{page}");
     Ok(())
 }
