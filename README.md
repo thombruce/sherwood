@@ -2,7 +2,7 @@
 
 Websites from a Markdown content tree plus server-side routes, served from one binary two ways:
 
-- **HTTP**: HTML rendered with [Axum](https://github.com/tokio-rs/axum) and [maud](https://maud.lambda.xyz), styled with the classless [drizzle-css](https://crates.io/crates/drizzle-css).
+- **HTTP**: HTML rendered with [Axum](https://github.com/tokio-rs/axum) and [maud](https://maud.lambda.xyz), styled with the classless-first [drizzle-css](https://crates.io/crates/drizzle-css).
 - **SSH**: the same content as a terminal UI, built with [russh](https://github.com/Eugeny/russh) and [ratatui](https://ratatui.rs).
 
 The directory structure *is* the site: every Markdown file is a page and every directory a listing, so there are no routes to wire up and no nav to maintain. It powers [thombruce.com](https://github.com/thombruce/thombruce.com) (`ssh thombruce.com`).
