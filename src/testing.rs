@@ -260,6 +260,30 @@ pub async fn keys_contract<St: crate::accounts::KeyStore>(store: &St) -> Result<
     Ok(())
 }
 
+/// A [`ScreenContext`](crate::ScreenContext) as an SSH visitor's screens
+/// and actions get it, for testing a site's screen and action functions.
+///
+/// The site's state and loaded content (`site.load()?`), and `account` as
+/// the one their key signed them in as (`Site::ssh_keys`), its name as
+/// `user`; `None` for an anonymous visitor.
+#[cfg(feature = "accounts")]
+#[must_use]
+pub fn screen_context<S, A: crate::accounts::Account>(
+    state: S,
+    content: std::sync::Arc<crate::Content>,
+    account: Option<A>,
+) -> crate::ScreenContext<S> {
+    crate::ScreenContext {
+        state,
+        content,
+        user: account.as_ref().map(|a| a.name().to_owned()),
+        account: account.map(|a| {
+            let any: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(a);
+            any
+        }),
+    }
+}
+
 #[cfg(feature = "accounts")]
 fn text(err: impl std::fmt::Display) -> BoxError {
     err.to_string().into()

@@ -996,3 +996,21 @@ async fn a_code_from_the_keys_page_links_a_key_over_ssh() -> Result<(), BoxError
     assert!(matches!(link((), code, key).await?, Linked::Taken));
     Ok(())
 }
+
+// A test's screen context is an SSH visitor's: the account as the site's
+// own model and its name, or no one.
+#[test]
+fn a_test_screen_context_is_a_visitors() -> Result<(), BoxError> {
+    let content = Site::new(&FIXTURES).load()?;
+    let ada = User {
+        id: 1,
+        name: "ada".to_owned(),
+        hash: String::new(),
+    };
+    let ctx = crate::testing::screen_context((), content.clone(), Some(ada));
+    assert_eq!(ctx.account::<User>().map(|user| user.id), Some(1));
+    assert_eq!(ctx.user.as_deref(), Some("ada"));
+    let anonymous = crate::testing::screen_context((), content, None::<User>);
+    assert!(anonymous.account::<User>().is_none() && anonymous.user.is_none());
+    Ok(())
+}

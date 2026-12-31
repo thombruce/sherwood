@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-31
+
+### Added
+
+- `sherwood::testing::screen_context(state, content, account)`, with
+  accounts: a `ScreenContext` as an SSH visitor's screens and actions get
+  it (`account` and its name as `user`, or no one), so a site can test its
+  screen and action functions as SSH calls them.
+
 ## [0.11.3] - 2026-12-30
 
 ### Added
