@@ -17,7 +17,7 @@ Who may sign up, and what an account may see or change, stay your site's.
 
 ```toml
 [dependencies]
-sherwood = { version = "0.11.3", features = ["accounts"] }
+sherwood = { version = "0.11.4", features = ["accounts"] }
 tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] } # or "sqlite"
 ```
 
@@ -203,3 +203,15 @@ Screens and actions get the account as `ctx.account::<User>()`, your own model (
 ## Testing
 
 `sherwood::testing::sign_in(&app, "ada", password)` logs in through the form and returns the session's `Cookie` header, to add to the requests that follow.
+
+Over SSH, `sherwood::testing::screen_context(state, site.load()?, Some(account))` is a `ScreenContext` as a visitor signed in by a linked key gets one (`None` for an anonymous visitor), so a test can call your screen and action functions as SSH would. It needs the `accounts` feature as well as `testing`:
+
+```rust
+use sherwood::testing::screen_context;
+
+let content = site.load()?;
+let anonymous = screen_context(pool.clone(), content.clone(), None::<User>);
+assert_eq!(todos_screen(anonymous).await?.to_string(), SIGN_IN);
+let ada = screen_context(pool, content, Some(ada_user));
+assert!(todos_screen(ada).await?.to_string().contains("Milk"));
+```
