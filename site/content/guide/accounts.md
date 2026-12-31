@@ -204,9 +204,11 @@ Screens and actions get the account as `ctx.account::<User>()`, your own model (
 
 `sherwood::testing::sign_in(&app, "ada", password)` logs in through the form and returns the session's `Cookie` header, to add to the requests that follow.
 
-Over SSH, `sherwood::testing::screen_context(state, site.load()?, Some(user))` is a `ScreenContext` as ada's linked key gives one (`None` for an anonymous visitor), so a test can call your screen and action functions as SSH would:
+Over SSH, `sherwood::testing::screen_context(state, site.load()?, Some(account))` is a `ScreenContext` as a visitor signed in by a linked key gets one (`None` for an anonymous visitor), so a test can call your screen and action functions as SSH would. It needs the `accounts` feature as well as `testing`:
 
 ```rust
+use sherwood::testing::screen_context;
+
 let content = site.load()?;
 let anonymous = screen_context(pool.clone(), content.clone(), None::<User>);
 assert_eq!(todos_screen(anonymous).await?.to_string(), SIGN_IN);

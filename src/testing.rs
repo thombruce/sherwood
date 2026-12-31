@@ -263,9 +263,9 @@ pub async fn keys_contract<St: crate::accounts::KeyStore>(store: &St) -> Result<
 /// A [`ScreenContext`](crate::ScreenContext) as an SSH visitor's screens
 /// and actions get it, for testing a site's screen and action functions.
 ///
-/// The site's state and loaded content (`site.load()?`), and `account` as
-/// the one their key signed them in as (`Site::ssh_keys`), its name as
-/// `user`; `None` for an anonymous visitor.
+/// `content` is the site's, loaded (`site.load()?`). `account` is who their
+/// key signed them in as (`Site::ssh_keys`), and its name becomes `user`;
+/// `None` for an anonymous visitor.
 #[cfg(feature = "accounts")]
 #[must_use]
 pub fn screen_context<S, A: crate::accounts::Account>(
