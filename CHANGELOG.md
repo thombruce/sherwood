@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field's `Marks` (`focus`, `aria-invalid`, `aria-describedby`, set only if
   the refusal is about it; `Marks::when` for an id built at runtime). The
   login form uses them.
+- `sherwood::message(content, status, heading, text, back)`: a page that
+  says one thing (a heading, the text as an alert, a link back), for
+  "gone" and "can't be reached". The accounts' "Unavailable" page uses it.
 
 ### Changed
 

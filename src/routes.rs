@@ -276,6 +276,18 @@ mod tests {
     fn test_site() -> Site {
         Site::new(&FIXTURES)
             .route("/count", get(|| async { "registered" }))
+            .route(
+                "/gone",
+                get(|content: SiteContent| async move {
+                    crate::message(
+                        &content,
+                        StatusCode::NOT_FOUND,
+                        "Things",
+                        "That thing is gone.",
+                        ("/things", "Back to things"),
+                    )
+                }),
+            )
             .nav_at("/count", "Count", 99)
             .layout(SHOUT)
     }
@@ -288,6 +300,28 @@ mod tests {
     async fn body_string(res: Response) -> Result<String, Box<dyn std::error::Error>> {
         let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
         Ok(String::from_utf8(bytes.to_vec())?)
+    }
+
+    // A message page: its heading (and title), the text as an alert, a
+    // link back, with the status given, in the site's frame.
+    #[tokio::test]
+    async fn a_message_page_says_one_thing() -> TestResult {
+        let res = test_app()?
+            .oneshot(Request::get("/gone").body(Body::empty())?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let page = body_string(res).await?;
+        assert!(page.contains("<h1>Things</h1>"), "{page}");
+        assert!(
+            page.contains(r#"<p role="alert">That thing is gone.</p>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<a href="/things">Back to things</a>"#),
+            "{page}"
+        );
+        assert!(page.contains("<title>Things"), "{page}");
+        Ok(())
     }
 
     #[tokio::test]
