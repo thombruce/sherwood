@@ -303,7 +303,7 @@ mod tests {
     }
 
     // A message page: its heading (and title), the text as an alert, a
-    // link back, with the status given, in the site's frame.
+    // link back, with the status given, in the site's page (its nav).
     #[tokio::test]
     async fn a_message_page_says_one_thing() -> TestResult {
         let res = test_app()?
@@ -321,6 +321,7 @@ mod tests {
             "{page}"
         );
         assert!(page.contains("<title>Things"), "{page}");
+        assert!(page.contains(r#"<a href="/count">Count</a>"#), "{page}");
         Ok(())
     }
 

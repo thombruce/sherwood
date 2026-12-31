@@ -37,12 +37,20 @@ pub fn page(title: &str, body: &Markup, content: &SiteContent) -> String {
     render(title, body, content, frame)
 }
 
-/// A page that says one thing, for "that's gone" or "can't be reached
-/// right now": `heading` (also the title), `text` as an alert, and a link
-/// back, `(href, label)`, with `status`.
+/// A page that says one thing, for "that's gone" or "can't be reached".
 ///
-/// ```ignore
-/// message(&content, StatusCode::NOT_FOUND, "Events", "That event is gone.", ("/events", "Back to events"))
+/// In order: `heading` (also the title), then `text` as an alert, then a
+/// link back, `(href, label)`, with `status`. The `href` is the site's own
+/// (trusted: not checked for `javascript:`).
+///
+/// ```
+/// use axum::http::StatusCode;
+/// use axum::response::Response;
+/// use sherwood::{SiteContent, message};
+///
+/// async fn gone(content: SiteContent) -> Response {
+///     message(&content, StatusCode::NOT_FOUND, "Events", "That event is gone.", ("/events", "Back to events"))
+/// }
 /// ```
 #[must_use]
 pub fn message(
