@@ -65,7 +65,7 @@ pub async fn vary(mut res: Response) -> Response {
 /// redirect or a page.
 ///
 /// ```ignore
-/// async fn toggle(hx: Htmx, …) -> Response {
+/// async fn toggle(hx: Htmx, /* … */) -> Response {
 ///     match (todo::toggle(&db, id).await, hx.fragment()) {
 ///         (Ok(item), true) => Html(item_html(&item).into_string()).into_response(),
 ///         (Ok(_), false) => Redirect::to("/").into_response(),

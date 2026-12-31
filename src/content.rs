@@ -1334,6 +1334,13 @@ mod tests {
     // A placed entry (`nav_at`) interleaves with content's; the rest follow
     // content's in the site's order (Todos before Calendar, not by path).
     fn route_nav_interleaves_with_content_nav() -> Result<(), String> {
+        static HIGH: Dir = Dir::new(
+            "",
+            &[DirEntry::File(File::new(
+                "index.md",
+                b"---\nnav: Home\norder: 2147483646\n---\n",
+            ))],
+        );
         static TREE: Dir = Dir::new(
             "",
             &[
@@ -1371,13 +1378,6 @@ mod tests {
         // A placed entry past content's highest still comes before every
         // unplaced one, whatever their paths; content near the top of the
         // range changes nothing.
-        static HIGH: Dir = Dir::new(
-            "",
-            &[DirEntry::File(File::new(
-                "index.md",
-                b"---\nnav: Home\norder: 2147483646\n---\n",
-            ))],
-        );
         let c = load(
             &HIGH,
             Registry {

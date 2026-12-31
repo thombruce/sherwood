@@ -44,6 +44,7 @@ mod assets;
 mod client_ip;
 pub mod content;
 mod cross_origin;
+pub mod form;
 mod frame;
 mod htmx;
 mod identity;

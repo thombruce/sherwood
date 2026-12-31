@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Site::nav_at(path, label, order)`: a nav entry placed by order among
   content's (what `nav` did).
+- `sherwood::form`, accessible form errors: a `Refusal` (field and
+  message), `error`/`error_id` (the message as an alert with an id), and a
+  field's `Marks` (`focus`, `aria-invalid`, `aria-describedby`, set only if
+  the refusal is about it; `Marks::when` for an id built at runtime). The
+  login form uses them.
 
 ### Changed
 

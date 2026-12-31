@@ -45,6 +45,28 @@ The state is cloned for each request, so keep it cheap to clone: a pool, or your
 
 A site with registered routes needs a server; it can't be [exported](/guide/deploying) as static files.
 
+## Form errors
+
+When a form is refused, say why at the field, so a screen reader hears it with the field: `sherwood::form` has the pieces. A `Refusal` names the field (its input's `id`) and the message; `refusal.error()` is the message as an alert with an id; `Marks::of(problem, field)` is a field's attributes, set only if the refusal is about it:
+
+```rust
+use maud::{Markup, html};
+use sherwood::form::{Marks, Refusal};
+
+fn fields(title: &str, problem: Option<Refusal>) -> Markup {
+    let marks = Marks::of(problem, "title");
+    html! {
+        @if let Some(problem) = problem { (problem.error()) }
+        label for="title" { "Title" }
+        input id="title" name="title" value=(title)
+            autofocus[marks.focus] aria-invalid=[marks.invalid]
+            aria-describedby=[marks.described];
+    }
+}
+```
+
+They're markup pieces rather than whole fields, so they suit any input: a select, a date, a number. A field that should take the cursor when nothing's refused adds that itself, `autofocus[marks.focus || problem.is_none()]`; a field whose id is built at runtime (`subtask-17`) takes `Marks::when(refused, &id)`, with `form::error(&id, message)` for its message. Drizzle styles a field with `aria-invalid` (a red border, when it isn't focused).
+
 ## Per-visitor nav
 
 Content pages are rendered once, at startup, but a nav can still say who's visiting. `Site::frame` registers an async function that returns extra nav markup for each request (or `None`), shown after the content's links on every page: content pages, your handlers' `page()`, and the 404:
