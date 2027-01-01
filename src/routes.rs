@@ -10,6 +10,7 @@ use axum::{
 };
 
 use axum::middleware::from_fn_with_state;
+use tower_http::compression::CompressionLayer;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
@@ -206,7 +207,12 @@ pub fn app<S: Clone + Send + Sync + 'static>(site: &Site<S>, content: &Arc<Conte
         Some(limiter) => router.layer(from_fn_with_state(limiter, rate_limit::limit)),
         None => router,
     };
+    // Gzip for a client that accepts it (`Accept-Encoding`, with `Vary`
+    // said), every response but a tiny one, an image or a stream: a list
+    // page's repeated markup shrinks about tenfold. Outside the site's
+    // layers, so theirs are compressed too; inside the request log.
     router
+        .layer(CompressionLayer::new())
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(request_span)
@@ -351,6 +357,42 @@ mod tests {
         Ok(())
     }
 
+    // A client accepting gzip gets it, the response saying it varies by
+    // encoding (and still by htmx's headers); one that doesn't, doesn't.
+    #[tokio::test]
+    async fn responses_are_gzipped_when_accepted() -> TestResult {
+        let site = test_site().htmx();
+        let app = site.router(&site.load()?);
+        let req = Request::get("/about")
+            .header("accept-encoding", "gzip")
+            .body(Body::empty())?;
+        let res = app.clone().oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let header = |name| {
+            res.headers()
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        assert_eq!(header("content-encoding"), "gzip");
+        let vary = header("vary").to_ascii_lowercase();
+        assert!(
+            vary.contains("accept-encoding") && vary.contains("hx-request"),
+            "{vary}"
+        );
+        let gzipped = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
+        assert!(gzipped.starts_with(&[0x1f, 0x8b]), "a gzip stream");
+
+        let plain = app
+            .oneshot(Request::get("/about").body(Body::empty())?)
+            .await?;
+        assert!(plain.headers().get("content-encoding").is_none());
+        assert!(body_string(plain).await?.contains("<html"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn stylesheet_served_as_css() -> TestResult {
         let req = Request::builder().uri("/style.css").body(Body::empty())?;
@@ -480,9 +522,10 @@ mod tests {
         };
         let get = |uri: &str| Request::builder().uri(uri).body(Body::empty());
 
-        // Without it: no script, no boost, no Vary, no /htmx.js.
+        // Without it: no script, no boost, no htmx Vary (only compression's),
+        // no /htmx.js.
         let res = test_app()?.oneshot(get("/about")?).await?;
-        assert_eq!(header(&res, "vary"), "");
+        assert_eq!(header(&res, "vary"), "accept-encoding");
         let body = body_string(res).await?;
         assert!(!body.contains("htmx"), "{body}");
         let res = test_app()?.oneshot(get("/htmx.js")?).await?;
@@ -493,7 +536,9 @@ mod tests {
         // Content pages, registered routes and the 404 all vary and boost.
         for uri in ["/about", "/count", "/nope"] {
             let res = app.clone().oneshot(get(uri)?).await?;
-            assert_eq!(header(&res, "vary"), "HX-Request, HX-Boosted", "{uri}");
+            // (Compression adds `accept-encoding` to a body worth compressing.)
+            let vary = header(&res, "vary");
+            assert!(vary.starts_with("HX-Request, HX-Boosted"), "{uri}: {vary}");
         }
         let body = body_string(app.clone().oneshot(get("/about")?).await?).await?;
         assert!(body.contains(r#"<body hx-boost="true">"#), "{body}");

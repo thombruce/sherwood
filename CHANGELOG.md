@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Responses are gzipped for a client that accepts it (`Accept-Encoding`),
+  every response but a tiny one, an image or a stream, the site's own
+  routes and layers included: a long page's repeated markup shrinks about
+  tenfold. Such a response now varies by `accept-encoding` as well.
+
 ## [0.13.0] - 2027-01-01
 
 ### Added
