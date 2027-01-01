@@ -13,7 +13,7 @@ The directory structure *is* the site: every Markdown file is a page and every d
 
 ```toml
 [dependencies]
-sherwood = "0.12"
+sherwood = "0.13"
 include_dir = "0.7"
 tokio = { version = "1", features = ["full"] }
 ```
