@@ -92,6 +92,18 @@ Site::with_state(&CONTENT, pool)
 
 `mysite help` lists them; with accounts, `add-user` and `set-password` are already there. Run without a command, the binary serves, so `main` is still `site.serve().await`. Test one with `sherwood::testing::command(&site, "count", &[], "")` (the last is its secret's input).
 
+## Migrations
+
+With sqlx, Sherwood can run your migrations: turn on its `sqlx` feature (`sherwood = { version = "0.13", features = ["sqlx"] }`; your own sqlx must be the same breaking version, 0.9, as your pool is passed in) and give it `sqlx::migrate!()`, which embeds your `migrations/`, and your pool:
+
+```rust
+Site::with_state(&CONTENT, pool.clone()).migrations(sqlx::migrate!(), pool)
+```
+
+They run before the site serves (once its content and environment check out, before it opens its ports) and before any of your commands (so `add-user` on a fresh database finds its tables; not `help`, nor a mistyped name, which touch no database), and as the `migrate` command. With a networked database such as Postgres, that's a deploy's release step: `release_command = 'mysite migrate'` in `fly.toml`, so a bad migration stops the deploy before traffic moves. A SQLite site migrates on start instead: Fly's release machine has no volume, so the step would migrate a throwaway file. A failure stops the site or the command, saying why.
+
+On Postgres, sqlx takes an advisory lock, so machines starting together migrate one at a time (each waits, without a time limit, for the one migrating). On SQLite there's no such lock: a second process waits up to the pool's busy timeout (5 seconds by default) for the first, and fails with "database is locked" if a migration takes longer. Without the feature, Sherwood has no sqlx at all: use any database (Diesel, SeaORM, rusqlite) and register your own `migrate` with `Site::command`.
+
 ## Per-visitor nav
 
 Content pages are rendered once, at startup, but a nav can still say who's visiting. `Site::frame` registers an async function that returns extra nav markup for each request (or `None`), shown after the content's links on every page: content pages, your handlers' `page()`, and the 404:
