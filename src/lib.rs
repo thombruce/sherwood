@@ -53,6 +53,8 @@ mod identity;
 mod input;
 pub mod layouts;
 pub mod markdown;
+#[cfg(feature = "sqlx")]
+mod migrations;
 mod rate_limit;
 mod routes;
 mod screen;
@@ -97,6 +99,9 @@ pub enum Error {
     /// A command ([`Site::command`]) failed, unknown, or given badly: why,
     /// as the command said it.
     Command(String),
+    /// The site's migrations ([`Site::migrations`]) failed, before serving
+    /// or a command: why.
+    Migration(String),
 }
 
 // A failed command prints as what it said, as a `main` returning the error
@@ -104,7 +109,7 @@ pub enum Error {
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Command(msg) => f.write_str(msg),
+            Self::Command(msg) | Self::Migration(msg) => f.write_str(msg),
             Self::Content(msg) => f.debug_tuple("Content").field(msg).finish(),
             Self::Unexportable(paths) => f.debug_tuple("Unexportable").field(paths).finish(),
             Self::Io(err) => f.debug_tuple("Io").field(err).finish(),
@@ -116,7 +121,9 @@ impl fmt::Debug for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Content(msg) | Self::Config(msg) | Self::Command(msg) => f.write_str(msg),
+            Self::Content(msg) | Self::Config(msg) | Self::Command(msg) | Self::Migration(msg) => {
+                f.write_str(msg)
+            }
             Self::Unexportable(paths) => {
                 write!(f, "can't export registered routes: {}", paths.join(", "))
             }
@@ -129,7 +136,11 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::Content(_) | Self::Unexportable(_) | Self::Config(_) | Self::Command(_) => None,
+            Self::Content(_)
+            | Self::Unexportable(_)
+            | Self::Config(_)
+            | Self::Command(_)
+            | Self::Migration(_) => None,
         }
     }
 }
@@ -195,6 +206,10 @@ pub struct Site<S = ()> {
     actions: Vec<(&'static str, Action, screen::ActionFn<S>)>,
     // What the binary can be run to do instead of serving, from `command`.
     commands: Vec<command::Command<S>>,
+    // The site's migrations, from `migrations`: run before serving and
+    // before commands.
+    #[cfg(feature = "sqlx")]
+    migrate: Option<migrations::MigrateFn>,
     // Who holds an SSH key, from `ssh_identity`.
     identity: Option<identity::IdentityFn<S>>,
     // Linking a key over SSH by a code from the web, from `ssh_keys`.
@@ -270,6 +285,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             screens: Vec::new(),
             actions: Vec::new(),
             commands: Vec::new(),
+            #[cfg(feature = "sqlx")]
+            migrate: None,
             identity: None,
             link: None,
             frame: None,
@@ -389,6 +406,33 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             run: command::boxed(command),
         });
         self
+    }
+
+    /// The site's sqlx migrations, on its pool: run before serving and
+    /// before any command (so `add-user` on a fresh database finds its
+    /// tables), and as the `migrate` command (the release step of a deploy,
+    /// so a bad migration stops it before traffic moves). `migrator` is
+    /// `sqlx::migrate!()`, which must run in the site's own crate (it embeds
+    /// the site's `migrations/`). sqlx's lock makes running them from more
+    /// than one process safe. Behind the `sqlx` feature, whose sqlx must be
+    /// the site's breaking version.
+    ///
+    /// ```ignore
+    /// Site::with_state(&CONTENT, pool.clone()).migrations(sqlx::migrate!(), pool)
+    /// ```
+    #[cfg(feature = "sqlx")]
+    #[must_use]
+    pub fn migrations<DB>(mut self, migrator: sqlx::migrate::Migrator, pool: sqlx::Pool<DB>) -> Self
+    where
+        DB: sqlx::Database,
+        DB::Connection: sqlx::migrate::Migrate,
+    {
+        let migrate = migrations::boxed(migrator, pool);
+        self.migrate = Some(std::sync::Arc::clone(&migrate));
+        self.command("migrate", "", "bring the database up to date", move |_| {
+            let migrate = std::sync::Arc::clone(&migrate);
+            async move { migrate().await.map(|()| "Migrated.".to_owned()) }
+        })
     }
 
     /// Recognise SSH visitors by their key: `identify` gets the key a visitor
@@ -754,6 +798,14 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let Some(args) = args else {
             return Err(Error::Command("arguments must be UTF-8".to_owned()));
         };
+        // The site's migrations first, so a command (or the site) finds its
+        // tables; not for `help` or `migrate` itself.
+        #[cfg(feature = "sqlx")]
+        if let Some(migrate) = &self.migrate
+            && migrations::first(&args)
+        {
+            migrate().await.map_err(Error::Migration)?;
+        }
         let input = command::Input::Stdin;
         if let Some(done) =
             command::dispatch(&self.commands, &self.state, &program, &args, input).await

@@ -354,9 +354,11 @@ fn text(err: impl std::fmt::Display) -> BoxError {
     err.to_string().into()
 }
 
-/// Run a site's registered command as `serve` would for `mysite NAME
-/// ARGS…`, with `stdin` as its secret's input: what it said, or why it
-/// failed (an unknown command, refused with the list).
+/// Run a site's registered command as `serve` would for `mysite NAME ARGS…`.
+///
+/// Its migrations run first, with `sqlx`; `stdin` is its secret's input.
+/// What it said, or why it failed (an unknown command, refused with the
+/// list).
 ///
 /// # Errors
 /// The command's failure, as it said it.
@@ -371,6 +373,12 @@ pub async fn command<S: Clone + Send + Sync + 'static>(
         .map(str::to_owned)
         .collect();
     let input = crate::command::Input::Given(stdin.to_owned());
+    #[cfg(feature = "sqlx")]
+    if let Some(migrate) = &site.migrate
+        && crate::migrations::first(&words)
+    {
+        migrate().await?;
+    }
     crate::command::dispatch(&site.commands, &site.state, "site", &words, input)
         .await
         .unwrap_or_else(|| Err("no command".to_owned()))

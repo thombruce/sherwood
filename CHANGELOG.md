@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands, over the site's `Store`; a site no longer wires
   `accounts::cli::run` from its `main` (it stays public).
 - `testing::command(&site, name, args, stdin)`.
+- `Site::migrations(sqlx::migrate!(), pool)`, behind a new `sqlx` feature
+  (sqlx 0.9, no driver: the site's own sqlx turns on its database): the
+  site's migrations run before it serves and before any command but
+  `help`, and as the `migrate` command. A failure is `Error::Migration`.
+  Without the feature, Sherwood compiles no sqlx.
 
 ### Changed
 

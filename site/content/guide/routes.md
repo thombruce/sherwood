@@ -92,6 +92,16 @@ Site::with_state(&CONTENT, pool)
 
 `mysite help` lists them; with accounts, `add-user` and `set-password` are already there. Run without a command, the binary serves, so `main` is still `site.serve().await`. Test one with `sherwood::testing::command(&site, "count", &[], "")` (the last is its secret's input).
 
+## Migrations
+
+With sqlx, Sherwood can run your migrations: turn on its `sqlx` feature (`sherwood = { version = "0.13", features = ["sqlx"] }`; your own sqlx must be the same breaking version, 0.9, as your pool is passed in) and give it `sqlx::migrate!()`, which embeds your `migrations/`, and your pool:
+
+```rust
+Site::with_state(&CONTENT, pool.clone()).migrations(sqlx::migrate!(), pool)
+```
+
+They run before the site serves and before any command but `help` (so `add-user` on a fresh database finds its tables), and as the `migrate` command, for a deploy's release step: `release_command = 'mysite migrate'` in `fly.toml`, so a bad migration stops the deploy before traffic moves. sqlx's lock makes running them from more than one machine safe. A failure stops the site or the command, saying why. Without the feature, Sherwood has no sqlx at all: use any database (Diesel, SeaORM, rusqlite) and register your own `migrate` with `Site::command`.
+
 ## Per-visitor nav
 
 Content pages are rendered once, at startup, but a nav can still say who's visiting. `Site::frame` registers an async function that returns extra nav markup for each request (or `None`), shown after the content's links on every page: content pages, your handlers' `page()`, and the 404:

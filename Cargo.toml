@@ -43,6 +43,9 @@ pulldown-cmark = "0.13.4"
 rand = "0.10.2"
 # A command's secret (`CommandContext::secret`) read without echo.
 rpassword = "7"
+# With `sqlx`: running a site's migrations. The site's sqlx must be this
+# breaking version (0.9), as its pool is passed in.
+sqlx = { version = "0.9.1", default-features = false, features = ["migrate", "runtime-tokio"], optional = true }
 # Two unstable features are opt-in APIs we depend on: draining the backend's
 # ANSI buffer to flush over SSH (backend-writer) and exact wrapped-line counts
 # for scroll clamping (rendered-line-info). ponytail: pin exact; a ratatui bump
@@ -100,6 +103,9 @@ accounts = [
     "dep:sha2",
     "dep:tower-sessions",
 ]
+# `Site::migrations`: a site's sqlx migrations, run on start and as the
+# `migrate` command. No driver: the site's own sqlx turns on its database.
+sqlx = ["dep:sqlx"]
 
 [dev-dependencies]
 # Paused time, so the screen-timeout test needn't wait 10 seconds.
@@ -107,6 +113,8 @@ tokio = { version = "1.53.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 # An in-memory session store, for the accounts tests.
 tower-sessions = { version = "0.15", features = ["memory-store"] }
+# SQLite in memory, for the migrations' tests.
+sqlx = { version = "0.9.1", default-features = false, features = ["migrate", "macros", "runtime-tokio", "sqlite"] }
 
 # Argon2 optimised in dev too, so the accounts tests' logins don't crawl.
 [profile.dev.package.argon2]
