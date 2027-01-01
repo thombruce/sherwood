@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Commands: `Site::command(name, usage, summary, f)`. The site's binary
+  run with one (`mysite migrate`) does it and stops, rather than serving;
+  `help` lists them. `f` gets a `CommandContext` (the state, the words
+  after the name, and `secret`, a password read without echo from a
+  terminal or from standard input when piped). A failure is returned from
+  `serve` as `Error::Command`, which prints as its message.
+- With accounts, `add-user NAME` and `set-password NAME` are registered
+  commands, over the site's `Store`; a site no longer wires
+  `accounts::cli::run` from its `main` (it stays public).
+- `testing::command(&site, name, args, stdin)`.
+
+### Changed
+
+- **Breaking:** `serve()` reads its arguments: run with any, it runs that
+  command (or refuses an unknown one) instead of serving. A site reading
+  its own arguments should do so before `serve`.
+
 ## [0.12.0] - 2026-12-31
 
 ### Added

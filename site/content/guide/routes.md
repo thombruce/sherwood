@@ -78,6 +78,20 @@ use sherwood::message;
 message(&content, StatusCode::NOT_FOUND, "Events", "That event is gone.", ("/events", "Back to events"))
 ```
 
+## Commands
+
+Your binary can do things besides serving: run with a command (`mysite migrate`, `mysite add-user ada`), it does that and stops. Register one with `Site::command`: its name, what follows it (`"NAME"`, or `""`), a line on what it does, and an async function of a `CommandContext` (your state, the words after the name, and `secret` to read a password). What it returns is printed; an error is returned from `serve`, so `main` exits with it:
+
+```rust
+Site::with_state(&CONTENT, pool)
+    .command("count", "", "how many entries the book has", |ctx| async move {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entries").fetch_one(&ctx.state).await?;
+        Ok::<_, sqlx::Error>(format!("{n} entries"))
+    })
+```
+
+`mysite help` lists them; with accounts, `add-user` and `set-password` are already there. Run without a command, the binary serves, so `main` is still `site.serve().await`. Test one with `sherwood::testing::command(&site, "count", &[], "")` (the last is its secret's input).
+
 ## Per-visitor nav
 
 Content pages are rendered once, at startup, but a nav can still say who's visiting. `Site::frame` registers an async function that returns extra nav markup for each request (or `None`), shown after the content's links on every page: content pages, your handlers' `page()`, and the 404:

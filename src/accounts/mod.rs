@@ -148,7 +148,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// /login` and `POST /logout`, sessions (a cookie, `__Host-id`, kept for
     /// 30 days of inactivity), the nav's account line (unless the site set
     /// its own `frame`, before or after), and the signed-in account for
-    /// [`signed_in`] routes and the [`SignedIn`] extractor. Logins are limited
+    /// [`signed_in`] routes and the [`SignedIn`] extractor, and the commands
+    /// `add-user NAME` and `set-password NAME` ([`Site::command`]). Logins are limited
     /// to 5 a minute per client; expired sessions are swept hourly by
     /// `serve`. A page that can't reach the sessions (the database down)
     /// says so.
@@ -164,6 +165,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             home,
             sign_up,
         } = accounts;
+        let commands = store.clone();
         let auth = backend::layer(store, sessions::UpdateOnly::new(sessions.clone()));
         self.layers.push(Box::new(move |router| {
             router
@@ -180,10 +182,23 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         let login = get(web::login_form::<St>)
             .post(web::login::<St>)
             .layer(Extension(web::Home(home)));
+        let adding = commands.clone();
         let site = self
             .route("/login", login)
             .route("/logout", post(web::logout::<St>))
-            .rate_limit("/login", 5);
+            .rate_limit("/login", 5)
+            .command(
+                "add-user",
+                "NAME",
+                "make an account (its password prompted for, or on stdin)",
+                move |ctx| cli::command(adding.clone(), "add-user", ctx),
+            )
+            .command(
+                "set-password",
+                "NAME",
+                "change a password, signing its sessions out",
+                move |ctx| cli::command(commands.clone(), "set-password", ctx),
+            );
         if !sign_up {
             return site;
         }

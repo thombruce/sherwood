@@ -1248,3 +1248,52 @@ async fn a_busy_sign_up_says_so() -> Result<(), BoxError> {
     assert!(!page.contains("aria-invalid"), "{page}");
     Ok(())
 }
+
+// `Site::accounts` registers `add-user NAME` and `set-password NAME` over
+// the site's store: the password from the command's secret (stdin here),
+// its rules kept; a name needed.
+#[tokio::test]
+async fn the_account_commands_are_registered() -> Result<(), BoxError> {
+    let users = Users::default();
+    let site = Site::new(&FIXTURES).accounts(Accounts::new(users.clone(), Sessions::default()));
+    let command = |name, args: &'static [&'static str], stdin| {
+        let site = &site;
+        async move { crate::testing::command(site, name, args, stdin).await }
+    };
+    assert_eq!(
+        command("add-user", &["cyd"], "correct horse\n").await,
+        Ok("Added cyd.".to_owned())
+    );
+    assert!(users.by_name("cyd").await?.is_some());
+    assert_eq!(
+        command("add-user", &["eve"], "short").await,
+        Err("Use 8 to 1024 characters for the password.".to_owned())
+    );
+    assert_eq!(
+        command("set-password", &["cyd"], "battery staple").await,
+        Ok("Changed cyd's password (their sessions end).".to_owned())
+    );
+    // The name checked before the password is asked for (empty stdin here
+    // would otherwise fail reading it), and exactly one.
+    for args in [&[][..], &["a", "b"][..], &["--help"][..], &["-h"][..]] {
+        let usage = crate::testing::command(&site, "add-user", args, "").await;
+        assert!(
+            matches!(&usage, Err(why) if why.starts_with("usage: add-user NAME")),
+            "{args:?}: {usage:?}"
+        );
+    }
+    Ok(())
+}
+
+// `add-user` refuses a bad name before the password is asked for (empty
+// stdin here would otherwise fail reading it).
+#[tokio::test]
+async fn add_user_checks_the_name_first() -> Result<(), BoxError> {
+    let site = Site::new(&FIXTURES).accounts(Accounts::new(Users::default(), Sessions::default()));
+    let said = crate::testing::command(&site, "add-user", &["c d"], "").await;
+    assert_eq!(
+        said,
+        Err("Use letters, digits, - or _ in the name.".to_owned())
+    );
+    Ok(())
+}

@@ -1,12 +1,14 @@
 //! The account commands: `add-user NAME` and `set-password NAME`.
 //!
-//! For a site to run from its `main` when sign-up is closed (or for an
-//! admin's reset), the password read from standard input, so it stays out of
-//! the shell's history:
+//! `Site::accounts` registers them (`Site::command`), so `mysite add-user
+//! ada` prompts for the password without echo, or reads it from standard
+//! input when piped, so it stays out of the shell's history:
 //!
 //! ```text
 //! read -rs pw && printf '%s' "$pw" | mysite add-user ada
 //! ```
+//!
+//! `run` is the commands' work, for a site that wires its own.
 
 use super::rules::{check_name, check_password};
 use super::{Inserted, Store, backend};
@@ -58,4 +60,31 @@ pub async fn run<St: Store>(
             Err(format!("There's no {name}."))
         }
     }
+}
+
+// A registered account command: `NAME`, then the password (`secret`), then
+// `run` over the site's store.
+pub(crate) async fn command<St: Store, S: Sync>(
+    store: St,
+    command: &'static str,
+    ctx: crate::CommandContext<S>,
+) -> Result<String, String> {
+    // One NAME, not a flag (`add-user --help` would otherwise be a name:
+    // `check_name` allows `-`).
+    let [name] = ctx.args.as_slice() else {
+        return Err(format!(
+            "usage: {command} NAME (the password prompted for, or on stdin)"
+        ));
+    };
+    if name.starts_with('-') {
+        return Err(format!(
+            "usage: {command} NAME (the password prompted for, or on stdin)"
+        ));
+    }
+    // A name `add-user` would refuse, refused before the password's asked.
+    if command == "add-user" {
+        check_name(name)?;
+    }
+    let password = ctx.secret("Password: ").await?;
+    run(&store, command, name, &password).await
 }
