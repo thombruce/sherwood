@@ -8,7 +8,7 @@ A site is tested without a port: build its router and send it requests with `tow
 
 ```toml
 [dev-dependencies]
-sherwood = { version = "0.12", features = ["testing"] }
+sherwood = { version = "0.13", features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }
 ```
 
