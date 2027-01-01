@@ -415,8 +415,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// migration stops it before traffic moves). `migrator` is
     /// `sqlx::migrate!()`, which must run in the site's own crate (it embeds
     /// the site's `migrations/`). On Postgres, sqlx's advisory lock makes
-    /// concurrent runs wait their turn; on `SQLite`, a concurrent run waits for
-    /// the busy timeout, then fails. Behind the `sqlx` feature, whose sqlx
+    /// concurrent runs wait their turn; on `SQLite`, a concurrent run waits up
+    /// to the pool's busy timeout, failing if a migration takes longer. Behind the `sqlx` feature, whose sqlx
     /// must be the site's breaking version.
     ///
     /// ```ignore
@@ -780,6 +780,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// with arguments, [`Error::Command`]: the command failed (as it said),
     /// is unknown, an argument isn't UTF-8, or its output couldn't be
     /// written (a closed pipe isn't a failure).
+    ///
     /// [`Error::Migration`]: the site's migrations, run before serving or a
     /// command, failed.
     pub async fn serve(mut self) -> Result<(), Error> {

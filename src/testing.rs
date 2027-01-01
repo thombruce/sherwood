@@ -362,7 +362,7 @@ fn text(err: impl std::fmt::Display) -> BoxError {
 /// before it).
 ///
 /// # Errors
-/// The command's failure, as it said it.
+/// The command's failure, as it said it, or the migrations' before it.
 pub async fn command<S: Clone + Send + Sync + 'static>(
     site: &crate::Site<S>,
     name: &str,
