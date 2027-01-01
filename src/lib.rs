@@ -42,6 +42,7 @@ use tracing_subscriber::filter::LevelFilter;
 pub mod accounts;
 mod assets;
 mod client_ip;
+mod command;
 pub mod content;
 mod cross_origin;
 pub mod form;
@@ -60,6 +61,7 @@ pub mod testing;
 mod view;
 
 pub use client_ip::ClientIp;
+pub use command::CommandContext;
 pub use content::Content;
 pub use frame::FrameRequest;
 pub use htmx::{Htmx, Retarget};
@@ -79,7 +81,6 @@ pub mod tui {
 pub use ratatui;
 
 /// What can go wrong loading, serving or exporting a site.
-#[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
     /// Malformed content: bad frontmatter or names, route clashes, unknown
@@ -92,12 +93,29 @@ pub enum Error {
     Io(std::io::Error),
     /// An environment variable [`Site::serve`] reads is set but invalid.
     Config(String),
+    /// A command ([`Site::command`]) failed, unknown, or given badly: why,
+    /// as the command said it.
+    Command(String),
+}
+
+// A failed command prints as what it said, as a `main` returning the error
+// shows its `Debug`; the rest as derived.
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Command(msg) => f.write_str(msg),
+            Self::Content(msg) => f.debug_tuple("Content").field(msg).finish(),
+            Self::Unexportable(paths) => f.debug_tuple("Unexportable").field(paths).finish(),
+            Self::Io(err) => f.debug_tuple("Io").field(err).finish(),
+            Self::Config(msg) => f.debug_tuple("Config").field(msg).finish(),
+        }
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Content(msg) | Self::Config(msg) => f.write_str(msg),
+            Self::Content(msg) | Self::Config(msg) | Self::Command(msg) => f.write_str(msg),
             Self::Unexportable(paths) => {
                 write!(f, "can't export registered routes: {}", paths.join(", "))
             }
@@ -110,7 +128,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::Content(_) | Self::Unexportable(_) | Self::Config(_) => None,
+            Self::Content(_) | Self::Unexportable(_) | Self::Config(_) | Self::Command(_) => None,
         }
     }
 }
@@ -174,6 +192,8 @@ pub struct Site<S = ()> {
     screens: Vec<(&'static str, screen::ScreenFn<S>)>,
     // What visitors can do from screens, from `action`.
     actions: Vec<(&'static str, Action, screen::ActionFn<S>)>,
+    // What the binary can be run to do instead of serving, from `command`.
+    commands: Vec<command::Command<S>>,
     // Who holds an SSH key, from `ssh_identity`.
     identity: Option<identity::IdentityFn<S>>,
     // Linking a key over SSH by a code from the web, from `ssh_keys`.
@@ -248,6 +268,7 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             cross_origin_allowed: Vec::new(),
             screens: Vec::new(),
             actions: Vec::new(),
+            commands: Vec::new(),
             identity: None,
             link: None,
             frame: None,
@@ -333,6 +354,39 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         E: fmt::Display,
     {
         self.actions.push((path, action, screen::boxed_action(act)));
+        self
+    }
+
+    /// Something the site's binary can be run to do instead of serving:
+    /// `mysite NAME ARGS…` runs `command` and stops, printing what it
+    /// returns (or, failing, returning its error from [`serve`](Self::serve),
+    /// so `main` exits with it). `usage` is what follows the name (`NAME`,
+    /// or `""`), `summary` a line on what it does; `mysite help` lists them.
+    /// The function gets a [`CommandContext`]: the site's state, the words
+    /// after the name, and `secret` to read a password. A name registered
+    /// twice, or `help`, fails `load`.
+    ///
+    /// With accounts, `add-user NAME` and `set-password NAME` are already
+    /// registered.
+    #[must_use]
+    pub fn command<F, Fut, E>(
+        mut self,
+        name: &'static str,
+        usage: &'static str,
+        summary: &'static str,
+        command: F,
+    ) -> Self
+    where
+        F: Fn(CommandContext<S>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, E>> + Send + 'static,
+        E: fmt::Display,
+    {
+        self.commands.push(command::Command {
+            name,
+            usage,
+            summary,
+            run: command::boxed(command),
+        });
         self
     }
 
@@ -533,6 +587,11 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self.check_cross_origin().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
         self.check_actions().map_err(Error::Content)?;
+        if let Some(name) = command::clash(&self.commands) {
+            return Err(Error::Content(format!(
+                "command {name} is registered more than once, or is help (Sherwood's)"
+            )));
+        }
         #[cfg(feature = "accounts")]
         self.check_accounts().map_err(Error::Content)?;
         // A registered route there would panic in the router (a catch-all) or
@@ -670,6 +729,32 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// # Errors
     /// Malformed content (see [`Site::load`]), or the HTTP listener failing.
     pub async fn serve(mut self) -> Result<(), Error> {
+        // A command (`mysite migrate`) runs instead, and stops.
+        // (Read whole first: `Args` isn't `Send`, nor then the future.)
+        let (program, args) = {
+            let mut words = std::env::args();
+            let program = words
+                .next()
+                .and_then(|path| {
+                    std::path::Path::new(&path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
+            (program, words.collect::<Vec<String>>())
+        };
+        let input = command::Input::Stdin;
+        if let Some(done) =
+            command::dispatch(&self.commands, &self.state, &program, &args, input).await
+        {
+            return match done {
+                Ok(said) => {
+                    println!("{said}");
+                    Ok(())
+                }
+                Err(why) => Err(Error::Command(why)),
+            };
+        }
         init_tracing();
         let config = Config::from_env()?;
         self.trusted_proxy_header = config.trusted_proxy_header;
@@ -872,6 +957,25 @@ mod tests {
     use include_dir::{DirEntry, File, include_dir};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    // A command registered twice, or named `help`, fails `load`.
+    #[test]
+    fn a_clashing_command_fails_load() {
+        static NONE: Dir = Dir::new("", &[]);
+        let ok = |_| async { Ok::<_, String>(String::new()) };
+        let twice = Site::new(&NONE)
+            .command("x", "", "", ok)
+            .command("x", "", "", ok);
+        assert!(matches!(twice.load(), Err(Error::Content(msg)) if msg.contains("command x")));
+        let help = Site::new(&NONE).command("help", "", "", ok);
+        assert!(matches!(help.load(), Err(Error::Content(msg)) if msg.contains("command help")));
+        assert!(Site::new(&NONE).command("x", "", "", ok).load().is_ok());
+        // A failed command prints as what it said.
+        assert_eq!(
+            format!("{:?}", Error::Command("That name is taken.".to_owned())),
+            "That name is taken."
+        );
+    }
 
     static FIXTURES: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures");
     static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/fixtures-assets");

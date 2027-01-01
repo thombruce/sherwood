@@ -1248,3 +1248,35 @@ async fn a_busy_sign_up_says_so() -> Result<(), BoxError> {
     assert!(!page.contains("aria-invalid"), "{page}");
     Ok(())
 }
+
+// `Site::accounts` registers `add-user NAME` and `set-password NAME` over
+// the site's store: the password from the command's secret (stdin here),
+// its rules kept; a name needed.
+#[tokio::test]
+async fn the_account_commands_are_registered() -> Result<(), BoxError> {
+    let users = Users::default();
+    let site = Site::new(&FIXTURES).accounts(Accounts::new(users.clone(), Sessions::default()));
+    let command = |name, args: &'static [&'static str], stdin| {
+        let site = &site;
+        async move { crate::testing::command(site, name, args, stdin).await }
+    };
+    assert_eq!(
+        command("add-user", &["cyd"], "correct horse\n").await,
+        Ok("Added cyd.".to_owned())
+    );
+    assert!(users.by_name("cyd").await?.is_some());
+    assert_eq!(
+        command("add-user", &["eve"], "short").await,
+        Err("Use 8 to 1024 characters for the password.".to_owned())
+    );
+    assert_eq!(
+        command("set-password", &["cyd"], "battery staple").await,
+        Ok("Changed cyd's password (their sessions end).".to_owned())
+    );
+    let usage = command("add-user", &[], "correct horse").await;
+    assert!(
+        matches!(&usage, Err(why) if why.starts_with("usage: add-user NAME")),
+        "{usage:?}"
+    );
+    Ok(())
+}

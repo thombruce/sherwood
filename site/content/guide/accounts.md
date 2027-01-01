@@ -116,19 +116,11 @@ When someone signed out opens a `signed_in` page, it goes to `/login` and comes 
 
 ## Making accounts
 
-To keep sign-up closed, run the commands from your `main`. The password comes from standard input:
-
-```rust
-if let [command, name] = args.as_slice() {
-    let mut password = String::new();
-    std::io::stdin().read_line(&mut password)?;
-    let password = password.trim_end_matches(['\n', '\r']); // just the newline: spaces are the password's
-    println!("{}", sherwood::accounts::cli::run(&Db(pool), command, name, password).await?);
-}
-```
+With sign-up closed, make accounts with the commands `.accounts(…)` registers ([commands](/guide/routes#commands): your binary run with one does it and stops, rather than serving). The password is prompted for without echo, or read from standard input when piped, so it stays out of the shell's history:
 
 ```sh
-read -rs pw && printf '%s' "$pw" | mysite add-user ada
+mysite add-user ada                                  # prompts: Password:
+read -rs pw && printf '%s' "$pw" | mysite add-user ada   # or piped
 ```
 
 `set-password NAME` changes a password and signs that account's sessions out.

@@ -41,6 +41,8 @@ include_dir = "0.7.4"
 maud = { version = "0.27.0", features = ["axum"] }
 pulldown-cmark = "0.13.4"
 rand = "0.10.2"
+# A command's secret (`CommandContext::secret`) read without echo.
+rpassword = "7"
 # Two unstable features are opt-in APIs we depend on: draining the backend's
 # ANSI buffer to flush over SSH (backend-writer) and exact wrapped-line counts
 # for scroll clamping (rendered-line-info). ponytail: pin exact; a ratatui bump
