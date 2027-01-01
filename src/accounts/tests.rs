@@ -1273,10 +1273,14 @@ async fn the_account_commands_are_registered() -> Result<(), BoxError> {
         command("set-password", &["cyd"], "battery staple").await,
         Ok("Changed cyd's password (their sessions end).".to_owned())
     );
-    let usage = command("add-user", &[], "correct horse").await;
-    assert!(
-        matches!(&usage, Err(why) if why.starts_with("usage: add-user NAME")),
-        "{usage:?}"
-    );
+    // The name checked before the password is asked for (empty stdin here
+    // would otherwise fail reading it), and exactly one.
+    for args in [&[][..], &["a", "b"][..]] {
+        let usage = crate::testing::command(&site, "add-user", args, "").await;
+        assert!(
+            matches!(&usage, Err(why) if why.starts_with("usage: add-user NAME")),
+            "{args:?}: {usage:?}"
+        );
+    }
     Ok(())
 }

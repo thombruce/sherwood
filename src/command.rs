@@ -44,7 +44,8 @@ impl<S: Sync> CommandContext<S> {
                 let prompt = prompt.to_owned();
                 tokio::task::spawn_blocking(move || {
                     if std::io::stdin().is_terminal() {
-                        rpassword::prompt_password(prompt)
+                        // Ended without Enter (Ctrl-D): end the prompt's line.
+                        rpassword::prompt_password(prompt).inspect_err(|_| eprintln!())
                     } else {
                         let mut line = String::new();
                         std::io::stdin().read_line(&mut line).map(|_| line)
@@ -55,6 +56,11 @@ impl<S: Sync> CommandContext<S> {
                 .map_err(|err| format!("reading the secret: {err}"))?
             }
         };
+        if line.is_empty() {
+            return Err(
+                "no secret on standard input (pipe one in, or run in a terminal)".to_owned(),
+            );
+        }
         Ok(line.trim_end_matches(['\n', '\r']).to_owned())
     }
 }
@@ -88,11 +94,19 @@ where
     })
 }
 
-// A name registered twice, or `help` (Sherwood's).
-pub fn clash<S>(commands: &[Command<S>]) -> Option<&'static str> {
+// Why the commands can't run: one named `help` (Sherwood's), or a name
+// registered twice (`.accounts()` registers add-user and set-password).
+pub fn clash<S>(commands: &[Command<S>]) -> Option<String> {
     commands.iter().enumerate().find_map(|(i, command)| {
-        let twice = commands.iter().take(i).any(|c| c.name == command.name);
-        (twice || command.name == "help").then_some(command.name)
+        if command.name == "help" {
+            return Some("a command can't be named help: that's Sherwood's".to_owned());
+        }
+        commands.iter().take(i).any(|c| c.name == command.name).then(|| {
+            format!(
+                "command {} is registered twice (`.accounts()` registers add-user and set-password)",
+                command.name
+            )
+        })
     })
 }
 
@@ -107,12 +121,10 @@ pub async fn dispatch<S: Clone + Sync>(
     input: Input,
 ) -> Option<Result<String, String>> {
     let (name, rest) = args.split_first()?;
-    if let Some(name) = clash(commands) {
-        return Some(Err(format!(
-            "command {name} is registered more than once, or is help"
-        )));
+    if let Some(why) = clash(commands) {
+        return Some(Err(why));
     }
-    if name == "help" {
+    if matches!(name.as_str(), "help" | "--help" | "-h") {
         return Some(Ok(help(commands, program)));
     }
     let Some(command) = commands.iter().find(|c| c.name == name) else {
@@ -197,8 +209,22 @@ mod tests {
             run(&["greet", "ada", "b"], "pw\n").await,
             Some(Ok("hello ada b (7, pw)".to_owned()))
         );
+        assert_eq!(
+            run(&["greet", "ada"], "pw\r\n").await,
+            Some(Ok("hello ada (7, pw)".to_owned())),
+            "a CRLF line"
+        );
+        assert_eq!(
+            run(&["greet", "ada"], "").await,
+            Some(Err(
+                "no secret on standard input (pipe one in, or run in a terminal)".to_owned()
+            ))
+        );
         assert_eq!(run(&["fail"], "").await, Some(Err("it failed".to_owned())));
         let help = run(&["help"], "").await.ok_or("help")??;
+        for flag in ["--help", "-h"] {
+            assert_eq!(run(&[flag], "").await, Some(Ok(help.clone())), "{flag}");
+        }
         assert!(help.starts_with("usage: mysite [COMMAND]"), "{help}");
         assert!(help.contains("  greet NAME  say hello"), "{help}");
         assert!(help.contains("  help        list these commands"), "{help}");
@@ -208,5 +234,31 @@ mod tests {
             "{unknown:?}"
         );
         Ok(())
+    }
+
+    // `serve` dispatches before `load`, so dispatch refuses a clash itself,
+    // saying which.
+    #[tokio::test]
+    async fn dispatch_refuses_clashing_commands() {
+        let mut twice = commands();
+        twice.extend(commands());
+        let args = vec!["fail".to_owned()];
+        let said = dispatch(&twice, &0, "mysite", &args, Input::Given(String::new())).await;
+        assert!(
+            matches!(&said, Some(Err(why)) if why.starts_with("command greet is registered twice")),
+            "{said:?}"
+        );
+        let mut help = commands();
+        help.push(Command {
+            name: "help",
+            usage: "",
+            summary: "",
+            run: boxed(|_| async { Ok::<_, String>(String::new()) }),
+        });
+        let said = dispatch(&help, &0, "mysite", &args, Input::Given(String::new())).await;
+        assert!(
+            matches!(&said, Some(Err(why)) if why.contains("can't be named help")),
+            "{said:?}"
+        );
     }
 }

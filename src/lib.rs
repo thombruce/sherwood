@@ -21,6 +21,7 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::io::IsTerminal;
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -587,10 +588,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
         self.check_cross_origin().map_err(Error::Content)?;
         self.check_screens().map_err(Error::Content)?;
         self.check_actions().map_err(Error::Content)?;
-        if let Some(name) = command::clash(&self.commands) {
-            return Err(Error::Content(format!(
-                "command {name} is registered more than once, or is help (Sherwood's)"
-            )));
+        if let Some(why) = command::clash(&self.commands) {
+            return Err(Error::Content(why));
         }
         #[cfg(feature = "accounts")]
         self.check_accounts().map_err(Error::Content)?;
@@ -726,13 +725,20 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// filtered by `$RUST_LOG` (default `info`), unless the site installed
     /// its own `tracing` subscriber first.
     ///
+    /// Run with arguments (`mysite add-user ada`), it runs that command
+    /// ([`Site::command`]) instead and returns, printing what it said: no
+    /// content loaded, no environment read, no logging set up.
+    ///
     /// # Errors
-    /// Malformed content (see [`Site::load`]), or the HTTP listener failing.
+    /// Malformed content (see [`Site::load`]), or the HTTP listener failing;
+    /// with arguments, [`Error::Command`]: the command failed (as it said),
+    /// is unknown, or an argument isn't UTF-8.
     pub async fn serve(mut self) -> Result<(), Error> {
         // A command (`mysite migrate`) runs instead, and stops.
-        // (Read whole first: `Args` isn't `Send`, nor then the future.)
+        // (Read whole first: `ArgsOs` isn't `Send`, nor then the future.
+        // `args_os`: `args` panics on a word that isn't UTF-8.)
         let (program, args) = {
-            let mut words = std::env::args();
+            let mut words = std::env::args_os();
             let program = words
                 .next()
                 .and_then(|path| {
@@ -741,18 +747,22 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
                         .map(|name| name.to_string_lossy().into_owned())
                 })
                 .unwrap_or_default();
-            (program, words.collect::<Vec<String>>())
+            let args: Option<Vec<String>> = words.map(|word| word.into_string().ok()).collect();
+            (program, args)
+        };
+        let Some(args) = args else {
+            return Err(Error::Command("arguments must be UTF-8".to_owned()));
         };
         let input = command::Input::Stdin;
         if let Some(done) =
             command::dispatch(&self.commands, &self.state, &program, &args, input).await
         {
-            return match done {
-                Ok(said) => {
-                    println!("{said}");
-                    Ok(())
-                }
-                Err(why) => Err(Error::Command(why)),
+            let said = done.map_err(Error::Command)?;
+            // A closed stdout (`mysite big | head -1`) is done, not a failure
+            // (`println!` would panic on it).
+            return match writeln!(std::io::stdout().lock(), "{said}") {
+                Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => Err(Error::Io(err)),
+                _ => Ok(()),
             };
         }
         init_tracing();
@@ -966,9 +976,13 @@ mod tests {
         let twice = Site::new(&NONE)
             .command("x", "", "", ok)
             .command("x", "", "", ok);
-        assert!(matches!(twice.load(), Err(Error::Content(msg)) if msg.contains("command x")));
+        assert!(
+            matches!(twice.load(), Err(Error::Content(msg)) if msg.starts_with("command x is registered twice"))
+        );
         let help = Site::new(&NONE).command("help", "", "", ok);
-        assert!(matches!(help.load(), Err(Error::Content(msg)) if msg.contains("command help")));
+        assert!(
+            matches!(help.load(), Err(Error::Content(msg)) if msg.contains("can't be named help"))
+        );
         assert!(Site::new(&NONE).command("x", "", "", ok).load().is_ok());
         // A failed command prints as what it said.
         assert_eq!(

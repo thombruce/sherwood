@@ -123,6 +123,8 @@ mysite add-user ada                                  # prompts: Password:
 read -rs pw && printf '%s' "$pw" | mysite add-user ada   # or piped
 ```
 
+`.accounts(…)` takes the names `add-user` and `set-password`, so a site registering its own of either fails to load. On a server reached by `fly ssh console`, give the command a terminal so the prompt hides what's typed (`fly ssh console --pty -C "mysite add-user ada"`), or pipe the password in (`printf '%s' "$pw" | fly ssh console -C "mysite add-user ada"`); without either, nothing prompts and your own terminal echoes it.
+
 `set-password NAME` changes a password and signs that account's sessions out.
 
 For open sign-up, let anyone make an account:
