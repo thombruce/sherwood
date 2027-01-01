@@ -393,6 +393,28 @@ mod tests {
         Ok(())
     }
 
+    // A site layer answering for itself (a refusal, a sign-in page) is
+    // compressed too: the compression is outside the site's layers.
+    #[tokio::test]
+    async fn a_site_layers_own_answer_is_gzipped() -> TestResult {
+        async fn refuse(_: Request, _: axum::middleware::Next) -> Response {
+            (StatusCode::FORBIDDEN, "Not for you. ".repeat(20)).into_response()
+        }
+        let site = test_site().layer(axum::middleware::from_fn(refuse));
+        let req = Request::get("/about")
+            .header("accept-encoding", "gzip")
+            .body(Body::empty())?;
+        let res = site.router(&site.load()?).oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            res.headers()
+                .get("content-encoding")
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn stylesheet_served_as_css() -> TestResult {
         let req = Request::builder().uri("/style.css").body(Body::empty())?;
@@ -536,9 +558,10 @@ mod tests {
         // Content pages, registered routes and the 404 all vary and boost.
         for uri in ["/about", "/count", "/nope"] {
             let res = app.clone().oneshot(get(uri)?).await?;
-            // (Compression adds `accept-encoding` to a body worth compressing.)
+            // (Compression adds `accept-encoding` to a body worth compressing;
+            // the order of `Vary`'s values means nothing.)
             let vary = header(&res, "vary");
-            assert!(vary.starts_with("HX-Request, HX-Boosted"), "{uri}: {vary}");
+            assert!(vary.contains("HX-Request, HX-Boosted"), "{uri}: {vary}");
         }
         let body = body_string(app.clone().oneshot(get("/about")?).await?).await?;
         assert!(body.contains(r#"<body hx-boost="true">"#), "{body}");

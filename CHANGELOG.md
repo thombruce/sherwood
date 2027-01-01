@@ -12,7 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Responses are gzipped for a client that accepts it (`Accept-Encoding`),
   every response but a tiny one, an image or a stream, the site's own
   routes and layers included: a long page's repeated markup shrinks about
-  tenfold. Such a response now varies by `accept-encoding` as well.
+  tenfold. What changes at runtime: such a response also varies by
+  `accept-encoding`, goes out chunked without a `Content-Length`, and a
+  client refusing every encoding it could have (`identity;q=0`, or
+  `br, *;q=0`) gets 406 Not Acceptable (tower-http's rule; no browser sends
+  either). A response with a `Content-Encoding` of its own (`identity`
+  included) is left alone: a site streaming one can opt out that way.
 
 ## [0.13.0] - 2027-01-01
 
