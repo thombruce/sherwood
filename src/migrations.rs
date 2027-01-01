@@ -1,17 +1,15 @@
 //! `Site::migrations`, behind the `sqlx` feature: a site's sqlx migrations
-//! run before it serves, and before any command but `help` and `migrate`,
-//! and as the `migrate` command.
+//! run before it serves, and before a registered command but `migrate`
+//! (`command::run`), and as the `migrate` command.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::{Database, Pool};
 
-// The site's migrations bound to its pool: run them, or say why not.
-pub type MigrateFn =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+// The site's migrations bound to its pool: run them, or say why not (what
+// runs before a command, `command::BeforeFn`).
+pub type MigrateFn = crate::command::BeforeFn;
 
 pub fn boxed<DB>(migrator: Migrator, pool: Pool<DB>) -> MigrateFn
 where
@@ -28,15 +26,6 @@ where
                 .map_err(|err| format!("migrating the database: {err}"))
         })
     })
-}
-
-// What runs before `args` does: nothing for `help` (which needs no
-// database) or `migrate` (which is the migrating).
-pub fn first(args: &[String]) -> bool {
-    !matches!(
-        args.first().map(String::as_str),
-        Some("help" | "--help" | "-h" | "migrate")
-    )
 }
 
 // Tests are allowed to panic (asserts); the panic-restriction lints target the
@@ -94,6 +83,8 @@ mod tests {
             "{help}"
         );
         assert_eq!(tables(&pool, "things").await?, 0, "help doesn't migrate");
+        assert!(command(&site, "mirgate", &[], "").await.is_err());
+        assert_eq!(tables(&pool, "things").await?, 0, "nor does a typo");
         assert_eq!(command(&site, "count", &[], "").await, Ok("0".to_owned()));
         assert_eq!(tables(&pool, "things").await?, 1);
         assert_eq!(

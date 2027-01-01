@@ -100,7 +100,9 @@ With sqlx, Sherwood can run your migrations: turn on its `sqlx` feature (`sherwo
 Site::with_state(&CONTENT, pool.clone()).migrations(sqlx::migrate!(), pool)
 ```
 
-They run before the site serves and before any command but `help` (so `add-user` on a fresh database finds its tables), and as the `migrate` command, for a deploy's release step: `release_command = 'mysite migrate'` in `fly.toml`, so a bad migration stops the deploy before traffic moves. sqlx's lock makes running them from more than one machine safe. A failure stops the site or the command, saying why. Without the feature, Sherwood has no sqlx at all: use any database (Diesel, SeaORM, rusqlite) and register your own `migrate` with `Site::command`.
+They run before the site serves (once its content and environment check out, before it opens its ports) and before any of your commands (so `add-user` on a fresh database finds its tables; not `help`, nor a mistyped name, which touch no database), and as the `migrate` command. With a networked database such as Postgres, that's a deploy's release step: `release_command = 'mysite migrate'` in `fly.toml`, so a bad migration stops the deploy before traffic moves. A SQLite site migrates on start instead: Fly's release machine has no volume, so the step would migrate a throwaway file. A failure stops the site or the command, saying why.
+
+On Postgres, sqlx takes an advisory lock, so machines starting together migrate one at a time (each waits, without a time limit, for the one migrating). On SQLite there's no such lock: a second process waits for the database's busy timeout (5 seconds), then fails with "database is locked". Without the feature, Sherwood has no sqlx at all: use any database (Diesel, SeaORM, rusqlite) and register your own `migrate` with `Site::command`.
 
 ## Per-visitor nav
 

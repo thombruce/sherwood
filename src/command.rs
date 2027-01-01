@@ -79,6 +79,53 @@ pub type CommandFn<S> = Arc<
         + Sync,
 >;
 
+// What runs before a command that needs the site's database: its
+// migrations (`Site::migrations`), or nothing.
+pub type BeforeFn =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+
+// Why a command didn't run: it failed (as it said, or unknown, or a
+// clash), or the migrations before it did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Command(String),
+    Migration(String),
+}
+
+// Whether `args`' command needs the migrations run first: a registered
+// command that isn't `migrate` itself (which is the migrating). Not `help`,
+// not an unknown name or a typo (refused without touching the database),
+// not a site whose commands clash.
+pub fn migrates_first<S>(commands: &[Command<S>], args: &[String]) -> bool {
+    let Some(name) = args.first() else {
+        return false;
+    };
+    clash(commands).is_none()
+        && name != "migrate"
+        && commands.iter().any(|command| command.name == name)
+}
+
+// Run `args`' command as `serve` does: `before` first when the command
+// needs it (`migrates_first`), then the command. None for no command.
+pub async fn run<S: Clone + Sync>(
+    commands: &[Command<S>],
+    state: &S,
+    before: Option<&BeforeFn>,
+    program: &str,
+    args: &[String],
+    input: Input,
+) -> Option<Result<String, Failure>> {
+    if let Some(before) = before
+        && migrates_first(commands, args)
+        && let Err(why) = before().await
+    {
+        return Some(Err(Failure::Migration(why)));
+    }
+    dispatch(commands, state, program, args, input)
+        .await
+        .map(|done| done.map_err(Failure::Command))
+}
+
 // A registered command: its name, what follows it (`NAME`), one line on
 // what it does, and the function.
 #[derive(Clone)]
@@ -111,7 +158,7 @@ pub fn clash<S>(commands: &[Command<S>]) -> Option<String> {
         }
         commands.iter().take(i).any(|c| c.name == command.name).then(|| {
             format!(
-                "command {} is registered twice (`.accounts()` registers add-user and set-password)",
+                "command {} is registered twice (`.accounts()` registers add-user and set-password; `.migrations()`, migrate)",
                 command.name
             )
         })
@@ -174,6 +221,8 @@ fn help<S>(commands: &[Command<S>], program: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{Command, Input, boxed, dispatch};
 
     fn commands() -> Vec<Command<u32>> {
@@ -277,6 +326,60 @@ mod tests {
         assert!(
             matches!(&said, Some(Err(why)) if why.contains("can't be named help")),
             "{said:?}"
+        );
+    }
+
+    // The migrations (`before`) run for a registered command but
+    // `migrate`: not for none, `help`, a typo, `migrate`, or clashing
+    // commands; their failure stops the command, saying why.
+    #[tokio::test]
+    async fn migrations_run_before_a_registered_command_only() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let before: super::BeforeFn = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        });
+        let mut registered = commands();
+        registered.push(Command {
+            name: "migrate",
+            usage: "",
+            summary: "",
+            run: boxed(|_| async { Ok::<_, String>("Migrated.".to_owned()) }),
+        });
+        let mut twice = registered.clone();
+        twice.extend(commands());
+        for (commands, args, migrated) in [
+            (&registered, &[][..], 0),
+            (&registered, &["help"][..], 0),
+            (&registered, &["--version"][..], 0),
+            (&registered, &["mirgate"][..], 0),
+            (&registered, &["migrate"][..], 0),
+            (&twice, &["fail"][..], 0),
+            (&registered, &["fail"][..], 1),
+        ] {
+            runs.store(0, Ordering::SeqCst);
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let input = Input::Given("pw".to_owned());
+            super::run(commands, &0, Some(&before), "mysite", &args, input).await;
+            assert_eq!(runs.load(Ordering::SeqCst), migrated, "{args:?}");
+        }
+        let failing: super::BeforeFn =
+            Arc::new(|| Box::pin(async { Err("no database".to_owned()) }));
+        let args = vec!["fail".to_owned()];
+        let said = super::run(
+            &registered,
+            &0,
+            Some(&failing),
+            "mysite",
+            &args,
+            Input::Given(String::new()),
+        )
+        .await;
+        assert_eq!(
+            said,
+            Some(Err(super::Failure::Migration("no database".to_owned())))
         );
     }
 }

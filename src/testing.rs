@@ -356,9 +356,10 @@ fn text(err: impl std::fmt::Display) -> BoxError {
 
 /// Run a site's registered command as `serve` would for `mysite NAME ARGS…`.
 ///
-/// Its migrations run first, with `sqlx`; `stdin` is its secret's input.
-/// What it said, or why it failed (an unknown command, refused with the
-/// list).
+/// Its migrations run first, with `sqlx`, for a registered command but
+/// `migrate`; `stdin` is its secret's input. What it said, or why it
+/// failed (an unknown command, refused with the list, or the migrations
+/// before it).
 ///
 /// # Errors
 /// The command's failure, as it said it.
@@ -374,14 +375,16 @@ pub async fn command<S: Clone + Send + Sync + 'static>(
         .collect();
     let input = crate::command::Input::Given(stdin.to_owned());
     #[cfg(feature = "sqlx")]
-    if let Some(migrate) = &site.migrate
-        && crate::migrations::first(&words)
-    {
-        migrate().await?;
+    let before = site.migrate.as_ref();
+    #[cfg(not(feature = "sqlx"))]
+    let before = None;
+    match crate::command::run(&site.commands, &site.state, before, "site", &words, input).await {
+        Some(Ok(said)) => Ok(said),
+        Some(Err(
+            crate::command::Failure::Command(why) | crate::command::Failure::Migration(why),
+        )) => Err(why),
+        None => Err("no command".to_owned()),
     }
-    crate::command::dispatch(&site.commands, &site.state, "site", &words, input)
-        .await
-        .unwrap_or_else(|| Err("no command".to_owned()))
 }
 
 #[cfg(test)]
