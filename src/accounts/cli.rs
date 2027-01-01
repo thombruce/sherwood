@@ -69,11 +69,22 @@ pub(crate) async fn command<St: Store, S: Sync>(
     command: &'static str,
     ctx: crate::CommandContext<S>,
 ) -> Result<String, String> {
+    // One NAME, not a flag (`add-user --help` would otherwise be a name:
+    // `check_name` allows `-`).
     let [name] = ctx.args.as_slice() else {
         return Err(format!(
             "usage: {command} NAME (the password prompted for, or on stdin)"
         ));
     };
+    if name.starts_with('-') {
+        return Err(format!(
+            "usage: {command} NAME (the password prompted for, or on stdin)"
+        ));
+    }
+    // A name `add-user` would refuse, refused before the password's asked.
+    if command == "add-user" {
+        check_name(name)?;
+    }
     let password = ctx.secret("Password: ").await?;
     run(&store, command, name, &password).await
 }

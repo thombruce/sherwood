@@ -732,7 +732,8 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
     /// # Errors
     /// Malformed content (see [`Site::load`]), or the HTTP listener failing;
     /// with arguments, [`Error::Command`]: the command failed (as it said),
-    /// is unknown, or an argument isn't UTF-8.
+    /// is unknown, an argument isn't UTF-8, or its output couldn't be
+    /// written (a closed pipe isn't a failure).
     pub async fn serve(mut self) -> Result<(), Error> {
         // A command (`mysite migrate`) runs instead, and stops.
         // (Read whole first: `ArgsOs` isn't `Send`, nor then the future.
@@ -761,7 +762,9 @@ impl<S: Clone + Send + Sync + 'static> Site<S> {
             // A closed stdout (`mysite big | head -1`) is done, not a failure
             // (`println!` would panic on it).
             return match writeln!(std::io::stdout().lock(), "{said}") {
-                Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => Err(Error::Io(err)),
+                Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => {
+                    Err(Error::Command(format!("writing the output: {err}")))
+                }
                 _ => Ok(()),
             };
         }

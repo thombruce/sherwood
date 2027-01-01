@@ -1275,12 +1275,25 @@ async fn the_account_commands_are_registered() -> Result<(), BoxError> {
     );
     // The name checked before the password is asked for (empty stdin here
     // would otherwise fail reading it), and exactly one.
-    for args in [&[][..], &["a", "b"][..]] {
+    for args in [&[][..], &["a", "b"][..], &["--help"][..], &["-h"][..]] {
         let usage = crate::testing::command(&site, "add-user", args, "").await;
         assert!(
             matches!(&usage, Err(why) if why.starts_with("usage: add-user NAME")),
             "{args:?}: {usage:?}"
         );
     }
+    Ok(())
+}
+
+// `add-user` refuses a bad name before the password is asked for (empty
+// stdin here would otherwise fail reading it).
+#[tokio::test]
+async fn add_user_checks_the_name_first() -> Result<(), BoxError> {
+    let site = Site::new(&FIXTURES).accounts(Accounts::new(Users::default(), Sessions::default()));
+    let said = crate::testing::command(&site, "add-user", &["c d"], "").await;
+    assert_eq!(
+        said,
+        Err("Use letters, digits, - or _ in the name.".to_owned())
+    );
     Ok(())
 }

@@ -37,30 +37,38 @@ impl<S: Sync> CommandContext<S> {
     /// # Errors
     /// Standard input can't be read.
     pub async fn secret(&self, prompt: &str) -> Result<String, String> {
+        // Nothing at all on a pipe is "no secret"; an empty one (Enter at a
+        // terminal, a bare newline piped) is an empty secret, for the
+        // command's own rules to refuse.
+        const NONE: &str = "no secret on standard input (pipe one in, or run in a terminal)";
         let line = match &self.input {
+            #[cfg(any(test, feature = "testing"))]
+            Input::Given(text) if text.is_empty() => return Err(NONE.to_owned()),
             #[cfg(any(test, feature = "testing"))]
             Input::Given(text) => text.clone(),
             Input::Stdin => {
                 let prompt = prompt.to_owned();
-                tokio::task::spawn_blocking(move || {
+                let read = tokio::task::spawn_blocking(move || {
                     if std::io::stdin().is_terminal() {
                         // Ended without Enter (Ctrl-D): end the prompt's line.
-                        rpassword::prompt_password(prompt).inspect_err(|_| eprintln!())
+                        rpassword::prompt_password(prompt)
+                            .inspect_err(|_| eprintln!())
+                            .map(Some)
                     } else {
                         let mut line = String::new();
-                        std::io::stdin().read_line(&mut line).map(|_| line)
+                        let read = std::io::stdin().read_line(&mut line)?;
+                        Ok((read > 0).then_some(line))
                     }
                 })
                 .await
                 .map_err(|err| err.to_string())?
-                .map_err(|err| format!("reading the secret: {err}"))?
+                .map_err(|err| format!("reading the secret: {err}"))?;
+                let Some(line) = read else {
+                    return Err(NONE.to_owned());
+                };
+                line
             }
         };
-        if line.is_empty() {
-            return Err(
-                "no secret on standard input (pipe one in, or run in a terminal)".to_owned(),
-            );
-        }
         Ok(line.trim_end_matches(['\n', '\r']).to_owned())
     }
 }
@@ -213,6 +221,16 @@ mod tests {
             run(&["greet", "ada"], "pw\r\n").await,
             Some(Ok("hello ada (7, pw)".to_owned())),
             "a CRLF line"
+        );
+        assert_eq!(
+            run(&["greet", "ada"], "pw  \n").await,
+            Some(Ok("hello ada (7, pw  )".to_owned())),
+            "a secret's own spaces kept"
+        );
+        assert_eq!(
+            run(&["greet", "ada"], "\n").await,
+            Some(Ok("hello ada (7, )".to_owned())),
+            "an empty secret is one, for the command's rules"
         );
         assert_eq!(
             run(&["greet", "ada"], "").await,
